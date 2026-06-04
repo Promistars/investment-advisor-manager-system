@@ -1,0 +1,7 @@
+[Unit]
+Description=IAMS health check and recovery
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/iams/iams_healthcheck.sh

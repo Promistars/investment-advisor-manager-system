@@ -1,0 +1,16 @@
+[Unit]
+Description=IAMS auto_fetch scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/iams
+ExecStart=/opt/iams/scripts/run_with_iams_env.sh /opt/conda/envs/IAMS/bin/python /opt/iams/auto_fetch.py
+EnvironmentFile=-/opt/iams/config/network.env
+Restart=no
+StandardOutput=append:/opt/iams/fetch_log.txt
+StandardError=append:/opt/iams/fetch_log.txt
+
+[Install]
+WantedBy=default.target
