@@ -5,12 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/iams
-ExecStart=/opt/iams/scripts/run_with_iams_env.sh /opt/conda/envs/IAMS/bin/python /opt/iams/auto_fetch.py
-EnvironmentFile=-/opt/iams/config/network.env
+WorkingDirectory=@IAMS_ROOT@
+ExecStart=@IAMS_ROOT@/scripts/run_with_iams_env.sh @PYTHON@ @IAMS_ROOT@/auto_fetch.py
+EnvironmentFile=-@IAMS_ROOT@/config/network.env
 Restart=no
-StandardOutput=append:/opt/iams/fetch_log.txt
-StandardError=append:/opt/iams/fetch_log.txt
+StandardOutput=append:@IAMS_ROOT@/fetch_log.txt
+StandardError=append:@IAMS_ROOT@/fetch_log.txt
 
 [Install]
 WantedBy=default.target

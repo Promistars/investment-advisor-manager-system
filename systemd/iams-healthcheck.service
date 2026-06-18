@@ -4,4 +4,4 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/iams/iams_healthcheck.sh
+ExecStart=@IAMS_ROOT@/iams_healthcheck.sh
