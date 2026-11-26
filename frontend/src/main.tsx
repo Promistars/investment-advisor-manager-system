@@ -1,9 +1,13 @@
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './workspace-layout.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { bootLang } from './lib/bootLang'
 import { t } from './lib/i18n'
+import { startReleaseCheck } from './lib/releaseCheck'
+
+if (import.meta.env.PROD) startReleaseCheck(import.meta.env.BASE_URL.replace(/\/$/, ''))
 
 const lang = bootLang()
 const rootEl = document.getElementById('root')

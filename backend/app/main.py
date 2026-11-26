@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -8,27 +9,28 @@ if str(ROOT) not in sys.path:
 os.chdir(ROOT)
 
 import db_manager as db
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.routers import accounts, admin, analytics, auth, commentaries, maintenance, prefs, stocks, trades
-from app.services import prefs_service
+from app.services import auth_store, prefs_service
 
 prefs_service.migrate_stored_prefs_file()
 
 db.init_db()
+auth_store.initialize_auth()
 
 MOUNT = settings.mount_path.rstrip("/")
 API_PREFIX = f"{MOUNT}/api"
 
-app = FastAPI(title=settings.app_name, version=settings.app_version)
+app = FastAPI(title=settings.app_name, version=settings.app_version, docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins + ["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,19 +47,40 @@ app.include_router(commentaries.router, prefix=API_PREFIX)
 app.include_router(maintenance.router, prefix=API_PREFIX)
 
 
+@app.middleware("http")
+async def prevent_api_caching(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith(f"{API_PREFIX}/") or path == f"{MOUNT}/shared-report":
+        response.headers["Cache-Control"] = "no-store"
+    if path == f"{MOUNT}/shared-report" or path == f"{API_PREFIX}/shared-report/dashboard":
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 @app.get(f"{API_PREFIX}/health")
 def health():
     return {"status": "ok", "version": settings.app_version}
 
 
-@app.get("/")
-def root_redirect():
-    return RedirectResponse(url=f"{MOUNT}/", status_code=302)
+@app.api_route(f"{MOUNT}/", methods=["GET", "HEAD"], include_in_schema=False)
+def redirect_to_home(request: Request):
+    query = request.url.query
+    target = f"{MOUNT}?{query}" if query else MOUNT
+    return RedirectResponse(url=target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/assets/{asset_path:path}")
 def redirect_assets(asset_path: str):
     return RedirectResponse(url=f"{MOUNT}/assets/{asset_path}", status_code=301)
+
+
+@app.api_route("/r", methods=["GET", "HEAD"], include_in_schema=False)
+def short_report(request: Request):
+    query = request.url.query
+    target = f"{MOUNT}/shared-report"
+    return RedirectResponse(target + ("?" + query if query else ""), status_code=302,
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/login")
@@ -76,6 +99,7 @@ def redirect_client(rest: str):
 
 
 _dist = ROOT / "frontend" / "dist"
+
 if _dist.is_dir():
     app.mount(f"{MOUNT}/assets", StaticFiles(directory=_dist / "assets"), name="assets")
 
@@ -86,14 +110,10 @@ if _dist.is_dir():
         def favicon():
             return FileResponse(_favicon)
 
-    @app.get(MOUNT, include_in_schema=False)
-    def spa_mount_redirect():
-        return RedirectResponse(url=f"{MOUNT}/", status_code=301)
-
-    @app.get(f"{MOUNT}/")
+    @app.api_route(MOUNT, methods=["GET", "HEAD"], include_in_schema=False)
     @app.get(f"{MOUNT}/{{full_path:path}}")
     def spa(full_path: str = ""):
         if full_path.startswith("api/") or full_path.startswith("assets/"):
-            return {"detail": "Not Found"}
+            raise HTTPException(status_code=404, detail="Not Found")
         index = _dist / "index.html"
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-store"})

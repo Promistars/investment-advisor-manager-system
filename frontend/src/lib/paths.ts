@@ -11,3 +11,11 @@ export function appPath(path: string): string {
 export function appUrl(path: string): string {
   return `${window.location.origin}${appPath(path)}`
 }
+
+export function clientReportPath(username: string, account: string): string {
+  return '/client/' + encodeURIComponent(username) + '/' + encodeURIComponent(account)
+}
+
+export function sharedReportUrl(token: string): string {
+  return new URL('/r#' + token, window.location.origin).href
+}

@@ -10,12 +10,12 @@ from pydantic import BaseModel
 
 import db_manager as db
 import portfolio_engine as pe
-from app.deps import get_current_user
+from app.deps import get_current_user, require_mutable_user
 from app.schemas.auth import MessageResponse
 from iams_network import apply_project_network_env, eastmoney_kline_available
 
 apply_project_network_env()
-from stock_fetch import ingest_new_stock
+from auto_fetch import initialize_stock
 
 router = APIRouter(prefix="/stocks", tags=["stocks"])
 
@@ -32,7 +32,7 @@ def list_stocks(user: str = Depends(get_current_user)):
 
 
 @router.post("/ingest", response_model=MessageResponse)
-def ingest_stock(body: IngestRequest, user: str = Depends(get_current_user)):
+def ingest_stock(body: IngestRequest, user: str = Depends(require_mutable_user)):
     import os
 
     name = body.name.strip()
@@ -41,8 +41,9 @@ def ingest_stock(body: IngestRequest, user: str = Depends(get_current_user)):
     csv_path = os.path.join(pe.DATA_DIR, f"{name}.csv")
     if os.path.exists(csv_path) and not body.force:
         raise HTTPException(status_code=400, detail=f"{name} already exists")
-    ok, msg = ingest_new_stock(name)
-    if not ok:
-        raise HTTPException(status_code=400, detail=msg)
+    try:
+        msg = initialize_stock(name, force=body.force)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     pe.invalidate_user_snapshots(user)
     return MessageResponse(message=msg)

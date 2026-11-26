@@ -6,9 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=@IAMS_ROOT@
-ExecStart=@IAMS_ROOT@/scripts/run_with_iams_env.sh @PYTHON@ @IAMS_ROOT@/auto_fetch.py
+ExecStart=/bin/bash @IAMS_ROOT@/scripts/run_iams_fetch.sh
 EnvironmentFile=-@IAMS_ROOT@/config/network.env
-Restart=no
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
 StandardOutput=append:@IAMS_ROOT@/fetch_log.txt
 StandardError=append:@IAMS_ROOT@/fetch_log.txt
 

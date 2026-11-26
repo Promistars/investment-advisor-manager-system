@@ -3,6 +3,9 @@ from pydantic import BaseModel
 
 class AccountSummary(BaseModel):
     name: str
+    account_kind: str = "managed"
+    is_house_account: bool = False
+    parent_account_name: str | None = None
     last_accessed: str | None = None
     principal: float = 0
     pnl: float = 0

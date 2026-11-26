@@ -6,7 +6,7 @@ import { pnlColorsForLang } from '../lib/format'
 import { t, e } from '../lib/i18n'
 
 export function SettingsPage() {
-  const { prefs, setPrefs, refreshPrefs, user } = useAuth()
+  const { prefs, setPrefs, refreshPrefs, user, isDemo } = useAuth()
   const lang = prefs.lang
   const [local, setLocal] = useState(prefs)
   const [saved, setSaved] = useState(false)
@@ -67,8 +67,9 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="max-w-xl space-y-6">
-      <h2 className="text-2xl font-bold text-stone-800">{e('settings.title', lang, '⚙️', prefs.show_emoji)}</h2>
+    <div className="settings-workspace max-w-5xl">
+      <h2 className="workspace-heading text-stone-800">{e('settings.title', lang, '⚙️', prefs.show_emoji)}</h2>
+      {isDemo && <div role="status" className="card border-gold-200 bg-gold-50 p-4 text-sm text-brand-700">{t('demo.banner', lang)}</div>}
 
       <div className="card p-6 space-y-4">
         <div>
@@ -76,6 +77,7 @@ export function SettingsPage() {
           <select
             className="input mt-1"
             value={local.lang}
+            disabled={isDemo}
             onChange={(e) => {
               const nextLang = e.target.value as 'zh' | 'en'
               setLocal({ ...local, lang: nextLang, pnl_colors: pnlColorsForLang(nextLang) })
@@ -87,7 +89,7 @@ export function SettingsPage() {
         </div>
         <div>
           <label className="text-sm text-stone-600">{t('settings.date_format', lang)}</label>
-          <select className="input mt-1" value={local.date_format} onChange={(e) => setLocal({ ...local, date_format: e.target.value as 'iso' | 'cn' | 'us' })}>
+          <select className="input mt-1" value={local.date_format} onChange={(e) => setLocal({ ...local, date_format: e.target.value as 'iso' | 'cn' | 'us' })} disabled={isDemo}>
             <option value="iso">{t('settings.date_iso', lang)}</option>
             <option value="cn">{t('settings.date_cn', lang)}</option>
             <option value="us">{t('settings.date_us', lang)}</option>
@@ -95,48 +97,53 @@ export function SettingsPage() {
         </div>
         <div>
           <label className="text-sm text-stone-600">{t('settings.default_view', lang)}</label>
-          <select className="input mt-1" value={local.default_view} onChange={(e) => setLocal({ ...local, default_view: e.target.value as 'month' | 'quarter' | 'year' })}>
+          <select className="input mt-1" value={local.default_view} onChange={(e) => setLocal({ ...local, default_view: e.target.value as 'month' | 'quarter' | 'year' })} disabled={isDemo}>
             <option value="month">{t('settings.view_month', lang)}</option>
             <option value="quarter">{t('settings.view_quarter', lang)}</option>
             <option value="year">{t('settings.view_year', lang)}</option>
           </select>
         </div>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={local.show_emoji} onChange={(e) => setLocal({ ...local, show_emoji: e.target.checked })} />
+          <input type="checkbox" checked={local.show_emoji} onChange={(e) => setLocal({ ...local, show_emoji: e.target.checked })} disabled={isDemo} />
           {t('settings.emoji', lang)}
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={local.compact_ui} onChange={(e) => setLocal({ ...local, compact_ui: e.target.checked })} />
+          <input type="checkbox" checked={local.compact_ui} onChange={(e) => setLocal({ ...local, compact_ui: e.target.checked })} disabled={isDemo} />
           {t('settings.compact', lang)}
         </label>
-        <button type="button" className="btn-primary" onClick={() => saveMut.mutate()} disabled={saveMut.isPending}>
-          {t('settings.save', lang)}
+        <button type="button" className="btn-primary" onClick={() => { setSaved(false); saveMut.mutate() }} disabled={isDemo || saveMut.isPending}>
+          {t(saveMut.isPending ? 'common.saving' : 'settings.save', lang)}
         </button>
-        {saved && <span className="text-sm text-green-600 ml-2">{t('settings.saved', lang)}</span>}
+        {saved && !saveMut.isPending && <span role="status" className="text-sm text-green-600 ml-2">{t('settings.saved', lang)}</span>}
+        {saveMut.isError && <p role="alert" className="text-sm text-red-700">{t('common.error', lang)}</p>}
       </div>
 
-      {user && (
-        <div className="card p-6 space-y-3">
+      {user && !isDemo && (
+        <form className="card p-6 space-y-3" onSubmit={(event) => {
+          event.preventDefault()
+          if (oldPwd && newPwd && !pwdMut.isPending) { setPwdMsg(''); pwdMut.mutate() }
+        }}>
           <h3 className="font-semibold">{t('auth.change_pwd', lang)}</h3>
-          <input type="password" className="input" placeholder={t('auth.old_pwd', lang)} value={oldPwd} onChange={(e) => setOldPwd(e.target.value)} />
-          <input type="password" className="input" placeholder={t('auth.new_pwd', lang)} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} />
-          <button type="button" className="btn-secondary" onClick={() => pwdMut.mutate()} disabled={!oldPwd || !newPwd}>
-            {t('auth.change_pwd', lang)}
+          <input type="password" autoComplete="current-password" aria-label={t('auth.old_pwd', lang)} className="input" placeholder={t('auth.old_pwd', lang)} value={oldPwd} onChange={(e) => setOldPwd(e.target.value)} />
+          <input type="password" autoComplete="new-password" aria-label={t('auth.new_pwd', lang)} className="input" placeholder={t('auth.new_pwd', lang)} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} />
+          <button type="submit" className="btn-secondary" disabled={!oldPwd || !newPwd || pwdMut.isPending}>
+            {t(pwdMut.isPending ? 'common.saving' : 'auth.change_pwd', lang)}
           </button>
-          {pwdMsg && <p className="text-sm text-stone-600">{pwdMsg}</p>}
-        </div>
+          {pwdMsg && <p role={pwdMut.isError ? 'alert' : 'status'} className="text-sm text-stone-600">{pwdMsg}</p>}
+        </form>
       )}
 
       <div className="card p-6 space-y-3 border-dashed">
         <h3 className="text-sm font-semibold text-stone-500">{t('settings.advanced_fold', lang)}</h3>
         <p className="text-xs text-stone-400">{t('settings.advanced_hint', lang)}</p>
-        <button type="button" className="btn-secondary w-full text-sm" onClick={confirmRefresh} disabled={refreshMut.isPending}>
-          {t('settings.refresh_pnl', lang)}
+        <button type="button" className="btn-secondary w-full text-sm" onClick={confirmRefresh} disabled={isDemo || refreshMut.isPending}>
+          {t(refreshMut.isPending ? 'common.loading' : 'settings.refresh_pnl', lang)}
         </button>
-        <button type="button" className="btn-secondary w-full text-sm text-red-700" onClick={confirmReset} disabled={resetMut.isPending}>
-          {t('settings.reset', lang)}
+        <button type="button" className="btn-secondary w-full text-sm text-red-700" onClick={confirmReset} disabled={isDemo || resetMut.isPending}>
+          {t(resetMut.isPending ? 'common.loading' : 'settings.reset', lang)}
         </button>
-        {maintMsg && <p className="text-sm text-green-600">{maintMsg}</p>}
+        {maintMsg && <p role="status" className="text-sm text-green-600">{maintMsg}</p>}
+        {(refreshMut.isError || resetMut.isError) && <p role="alert" className="text-sm text-red-700">{t('common.error', lang)}</p>}
       </div>
     </div>
   )

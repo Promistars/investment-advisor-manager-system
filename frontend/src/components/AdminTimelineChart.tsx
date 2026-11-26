@@ -1,150 +1,140 @@
-import type { EChartsCoreOption } from 'echarts'
+import { useEffect, useMemo, useState } from 'react'
+import type { ECharts, EChartsCoreOption } from 'echarts'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import type { AdminMeta } from '../lib/api'
-import { fmtMoney } from '../lib/format'
-import { t } from '../lib/i18n'
+import { fmtDate, fmtMoney } from '../lib/format'
+import { t, txLabel } from '../lib/i18n'
+import { chartColors } from '../lib/chartColors'
 import { EChartBox } from './EChartBox'
 
-const MARKER_LETTER: Record<string, string> = {
-  买入股票: 'B',
-  卖出股票: 'S',
-  转入本金: 'D',
-  提取现金: 'W',
-  '提取管理费(内扣)': 'F',
-  '结账重置(外付)': 'F',
+type Timeline = AdminMeta['timeline']
+
+function eventName(kind: string, lang: 'zh' | 'en') {
+  if (kind === '送转股') return lang === 'zh' ? '送转股' : 'Bonus shares'
+  return txLabel(kind, lang)
 }
 
-type PlacedMarker = {
-  m: AdminMeta['timeline']['markers'][number]
-  idx: number
-  anchorY: number
-  labelY: number
-}
-
-function layoutMarkers(timeline: AdminMeta['timeline'], dates: string[], lift: number, yMin: number): PlacedMarker[] {
-  const byDate = new Map<string, AdminMeta['timeline']['markers']>()
-  for (const m of timeline.markers) {
-    const list = byDate.get(m.date) ?? []
-    list.push(m)
-    byDate.set(m.date, list)
-  }
-
-  const placed: PlacedMarker[] = []
-  for (const [date, markers] of byDate) {
-    const idx = dates.indexOf(date)
-    if (idx < 0) continue
-    markers.forEach((m, i) => {
-      const above = i % 2 === 0
-      const tier = Math.floor(i / 2)
-      const liftAmount = lift * (1 + tier * 0.65)
-      const labelY = above ? m.y + liftAmount : Math.max(m.y - liftAmount, yMin * 0.85)
-      placed.push({ m, idx, anchorY: m.y, labelY })
-    })
-  }
-  return placed
-}
-
-export function AdminTimelineChart({ timeline }: { timeline: AdminMeta['timeline'] }) {
+export function AdminTimelineChart({ timeline }: { timeline: Timeline }) {
   const { prefs } = useAuth()
   const lang = prefs.lang
-  const dates = timeline.series.map((d) => d.日期)
-  const assetValues = timeline.series.map((d) => d.总持仓市值)
-  const yMax = Math.max(...assetValues, 1)
-  const yMin = Math.min(...assetValues, 0)
-  const ySpan = yMax - yMin || yMax * 0.1
-  const lift = ySpan * 0.12
-
-  const placed = layoutMarkers(timeline, dates, lift, yMin)
-  const hasBelow = placed.some((p) => p.labelY < p.anchorY)
-  const maxTier = Math.max(0, ...placed.map((p) => Math.abs(p.labelY - p.anchorY) / lift))
-
-  const markLines = placed.map((p) => [
-    { coord: [p.idx, p.anchorY], symbol: 'none' as const },
-    { coord: [p.idx, p.labelY], symbol: 'none' as const },
-  ])
-
-  const scatterData = placed.map((p) => {
-    const letter = MARKER_LETTER[p.m.type] ?? p.m.label.slice(0, 1)
-    return {
-      value: [p.idx, p.labelY],
-      itemStyle: { color: p.m.color, borderColor: '#fff', borderWidth: 2 },
-      label: {
-        show: true,
-        formatter: letter,
-        color: '#fff',
-        fontSize: 11,
-        fontWeight: 'bold' as const,
-      },
-      symbolSize: 24,
-      _tip: `${p.m.label} · ${p.m.date}<br/>${fmtMoney(p.m.amount, prefs)}`,
+  const zh = lang === 'zh'
+  const asset = t('chart.total_assets', lang)
+  const principal = t('chart.net_principal', lang)
+  const latest = timeline.series.at(-1)
+  const [chosen, setChosen] = useState('')
+  const byDay = useMemo(() => {
+    const days = new Map<string, Timeline['markers']>()
+    for (const event of timeline.markers) {
+      const group = days.get(event.date)
+      if (group) group.push(event)
+      else days.set(event.date, [event])
     }
-  })
+    return days
+  }, [timeline.markers])
+  const days = useMemo(() => Array.from(byDay.keys()).sort(), [byDay])
+  const day = byDay.has(chosen) ? chosen : days.at(-1) ?? ''
+  const index = days.indexOf(day)
+  const [chart, setChart] = useState<ECharts | null>(null)
+  const dates = useMemo(() => timeline.series.map(row => row.日期), [timeline.series])
+  useEffect(() => {
+    if (!chart) return
+    const selectDay = (event: { name: string }) => {
+      if (byDay.has(event.name)) setChosen(event.name)
+    }
+    chart.on('click', { seriesIndex: 0 }, selectDay)
+    return () => { if (!chart.isDisposed()) chart.off('click', selectDay) }
+  }, [chart, byDay])
 
-  const option: EChartsCoreOption = {
-    grid: {
-      left: 56,
-      right: 16,
-      top: 48 + maxTier * 8,
-      bottom: hasBelow ? 48 + maxTier * 8 : 32,
-    },
-    tooltip: {
-      trigger: 'axis',
-      valueFormatter: (value: number) => fmtMoney(Number(value), prefs),
-    },
-    legend: { data: [t('chart.total_assets', lang), t('chart.net_principal', lang)], top: 0 },
-    xAxis: { type: 'category', data: dates, boundaryGap: false },
-    yAxis: {
-      type: 'value',
-      axisLabel: {
-        formatter: (v: number) =>
-          lang === 'zh' ? `¥${(v / 10000).toFixed(2)}万` : `¥${(v / 10000).toFixed(2)}w`,
+  const option = useMemo((): EChartsCoreOption => {
+    const axisMoney = new Intl.NumberFormat(zh ? 'zh-CN' : 'en-US', { notation: 'compact', maximumFractionDigits: 1 })
+    const values = new Map(timeline.series.map(row => [row.日期, row]))
+    function tooltip(params: unknown) {
+      const first = Array.isArray(params) ? params[0] : params
+      const date = first?.axisValueLabel ?? first?.name
+      const data = values.get(date)
+      const box = document.createElement('div')
+      box.className = 'activity-tooltip'
+      if (!data) return box
+      function line(text: string, bold = false) {
+        const item = document.createElement(bold ? 'strong' : 'div')
+        item.textContent = text
+        box.appendChild(item)
+      }
+      line(fmtDate(date, prefs), true)
+      line(asset + '  ' + fmtMoney(data.总持仓市值, prefs))
+      line(principal + '  ' + fmtMoney(data.累计净本金, prefs))
+      const events = byDay.get(date) ?? []
+      if (events.length) {
+        line(zh ? '当日操作' : 'Daily activity', true)
+        for (const event of events) {
+          const amount = event.type === '送转股' ? event.amount.toLocaleString() + (zh ? ' 股' : ' shares') : fmtMoney(event.amount, prefs)
+          line([eventName(event.type, lang), event.asset, amount].filter(Boolean).join(' · '))
+        }
+      }
+      return box
+    }
+    return {
+      animation: false,
+      color: [chartColors.portfolio[lang], chartColors.reference],
+      grid: { top: 42, left: 8, right: 18, bottom: 62, containLabel: true },
+      legend: { top: 3, left: 4, data: [asset, principal], textStyle: { color: '#57534e', fontSize: 11 } },
+      tooltip: { trigger: 'axis', confine: true, renderMode: 'html', enterable: true, formatter: tooltip,
+        axisPointer: { type: 'line', lineStyle: { color: '#a8a29e', type: 'dashed' } },
       },
-    },
-    series: [
-      {
-        name: t('chart.total_assets', lang),
-        type: 'line',
-        data: assetValues,
-        smooth: true,
-        lineStyle: { color: '#3b82f6', width: 2 },
-        symbol: 'none',
-        markLine: markLines.length
-          ? {
-              silent: true,
-              symbol: ['none', 'none'],
-              lineStyle: { color: '#94a3b8', width: 1, type: 'solid' },
-              data: markLines,
-            }
-          : undefined,
-      },
-      {
-        name: t('chart.net_principal', lang),
-        type: 'line',
-        data: timeline.series.map((d) => d.累计净本金),
-        smooth: true,
-        lineStyle: { color: '#f59e0b', type: 'dashed' },
-        symbol: 'none',
-      },
-      ...(scatterData.length
-        ? [
-            {
-              name: t('admin.trade_type', lang),
-              type: 'scatter' as const,
-              data: scatterData,
-              z: 10,
-              tooltip: {
-                trigger: 'item',
-                formatter: (p: { data: { _tip?: string } }) => p.data._tip ?? '',
-              },
-            },
-          ]
-        : []),
-    ],
-  }
-  return (
-    <div>
-      <h3 className="font-semibold text-brand-700 mb-2">{t('admin.timeline_title', lang)}</h3>
-      <EChartBox option={option} height={420} />
+      xAxis: { type: 'category', boundaryGap: false, data: dates, axisTick: { show: false },
+        axisLabel: { hideOverlap: true, color: '#78716c', fontSize: 10 }, axisLine: { lineStyle: { color: '#dedbd6' } } },
+      yAxis: { type: 'value', scale: true, axisLabel: { color: '#78716c', fontSize: 10,
+        formatter: (v: number) => '¥' + axisMoney.format(v) }, splitLine: { lineStyle: { color: '#eeeae5' } } },
+      dataZoom: [{ type: 'slider', bottom: 7, height: 22, brushSelect: false,
+        showDetail: false, borderColor: '#e7e5e4', fillerColor: 'rgba(201,162,39,.12)' }],
+      series: [
+        { name: asset, type: 'line', data: timeline.series.map(row => ({
+            value: row.总持仓市值, symbol: byDay.has(row.日期) || dates.length === 1 ? 'circle' : 'none',
+            itemStyle: { color: chartColors.portfolio[lang], borderColor: '#fff', borderWidth: 2,
+              shadowColor: 'rgba(40,32,24,.32)', shadowBlur: 3 },
+          })), showAllSymbol: true, symbolSize: 13, z: 4,
+          emphasis: { scale: 1.25 },
+          lineStyle: { width: 2.5 }, areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [{ offset: 0, color: chartColors.portfolio[lang] + '24' }, { offset: 1, color: chartColors.portfolio[lang] + '00' }] } } },
+        { name: principal, type: 'line', step: 'end', data: timeline.series.map(row => row.累计净本金),
+          showSymbol: dates.length === 1, lineStyle: { width: 1.8, type: 'dashed' } },
+
+      ],
+    }
+  }, [timeline.series, dates, byDay, asset, principal, prefs, lang, zh])
+
+  return <section className="activity-panel card" aria-labelledby="activity-title">
+    <header className="activity-heading">
+      <div>
+        <h3 id="activity-title">{t('admin.timeline_title', lang)}</h3>
+        {latest && <p>{fmtDate(timeline.series[0].日期, prefs)} — {fmtDate(latest.日期, prefs)}</p>}
+      </div>
+      {latest && <div className="activity-balance"><span>{asset}</span><strong>{fmtMoney(latest.总持仓市值, prefs)}</strong></div>}
+    </header>
+    <div className="activity-body">
+      <div className="activity-plot">
+        {latest ? <div className="activity-canvas">
+          <EChartBox option={option} height={330} onChartReady={setChart} />
+        </div> : <p>{t('client.no_data', lang)}</p>}
+      </div>
+      <aside className="activity-detail">
+        <h4>{zh ? '当日操作' : 'Daily activity'}</h4>
+        {day ? <>
+          <div className="activity-date">
+            <button type="button" aria-label={zh ? '上一个操作日' : 'Previous activity day'} disabled={index <= 0} onClick={() => setChosen(days[index - 1])}><ChevronLeft size={16} /></button>
+            <select aria-label={zh ? '操作日期' : 'Activity date'} value={day} onChange={event => setChosen(event.target.value)}>
+              {days.map(date => <option key={date} value={date}>{fmtDate(date, prefs)}</option>)}
+            </select>
+            <button type="button" aria-label={zh ? '下一个操作日' : 'Next activity day'} disabled={index === days.length - 1} onClick={() => setChosen(days[index + 1])}><ChevronRight size={16} /></button>
+          </div>
+          <ul key={day} className="activity-list">
+            {byDay.get(day)?.map((event, i) => <li key={i}>
+              <span><i aria-hidden style={{ background: event.color }} />{eventName(event.type, lang)}{event.asset && <small className="block pl-3 text-stone-500">{event.asset}</small>}</span><b>{event.type === '送转股' ? event.amount.toLocaleString() + (zh ? ' 股' : ' shares') : fmtMoney(event.amount, prefs)}</b>
+            </li>)}
+          </ul>
+        </> : <p className="activity-hint">{zh ? '暂无操作记录' : 'No recorded activity'}</p>}
+      </aside>
     </div>
-  )
+  </section>
 }

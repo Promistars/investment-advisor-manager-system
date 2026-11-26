@@ -1,7 +1,6 @@
 import { type FormEvent, useState } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { api } from '../lib/api'
 import { t } from '../lib/i18n'
 
 function LoginBackground() {
@@ -34,9 +33,9 @@ function LoginBackground() {
             <stop offset="100%" stopColor="#c9a227" stopOpacity="0.2" />
           </linearGradient>
           <linearGradient id="login-brand" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#991b1b" stopOpacity="0" />
-            <stop offset="50%" stopColor="#b91c1c" />
-            <stop offset="100%" stopColor="#dc2626" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--color-brand-700)" stopOpacity="0" />
+            <stop offset="50%" stopColor="var(--color-brand-600)" />
+            <stop offset="100%" stopColor="var(--color-brand-500)" stopOpacity="0" />
           </linearGradient>
         </defs>
       </svg>
@@ -47,97 +46,95 @@ function LoginBackground() {
 }
 
 export function LoginPage() {
-  const { user, login, prefs } = useAuth()
+  const { user, login, demoLogin, prefs } = useAuth()
   const lang = prefs.lang
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const location = useLocation()
+  const [remember, setRemember] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
-  const [msg, setMsg] = useState('')
+  const [pending, setPending] = useState<'login' | 'demo' | null>(null)
 
-  if (user) return <Navigate to="/" replace />
+  const reportPath = location.state?.reportPath
+  const destination = typeof reportPath === 'string' && reportPath.startsWith('/client/') ? reportPath : '/'
+  if (user) return <Navigate to={destination} replace />
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    if (pending) return
     setError('')
-    setMsg('')
+    setPending('login')
     try {
-      if (mode === 'login') {
-        await login(username, password)
-      } else {
-        if (password !== confirm) {
-          setError(t('auth.pwd_mismatch', lang))
-          return
-        }
-        await api.register(username, password)
-        setMsg(t('auth.register_ok', lang))
-        setMode('login')
-      }
+      await login(username, password, remember)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error')
+      setError(err instanceof Error ? err.message : t('common.error', lang))
+    } finally {
+      setPending(null)
+    }
+  }
+
+  const enterDemo = async () => {
+    if (pending) return
+    setError('')
+    setPending('demo')
+    try {
+      await demoLogin()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.error', lang))
+    } finally {
+      setPending(null)
     }
   }
 
   return (
     <div className="login-screen relative min-h-screen flex items-center justify-center p-4 overflow-hidden">
       <LoginBackground />
-      <div className="relative z-10 w-full max-w-md">
-        <div className="text-center mb-8">
+      <div className="login-split relative z-10">
+        <div className="login-title-block text-center md:text-left">
           <div className="text-xs font-semibold tracking-[0.2em] text-stone-400 uppercase">IAMS</div>
-          <h1 className="text-3xl font-extrabold text-brand-700 mt-2 drop-shadow-sm">{t('app.title', lang)}</h1>
-          <div className="w-9 h-1 mx-auto mt-3 rounded-full bg-gradient-to-r from-gold-500 to-brand-500 shadow-sm shadow-gold-500/30" />
+          <h1 className="workspace-heading text-brand-700 mt-2">{t('app.title', lang)}</h1>
+          <div className="w-9 h-1 mx-auto mt-3 rounded-full md:mx-0 bg-gradient-to-r from-gold-500 to-brand-500 shadow-sm shadow-gold-500/30" />
           <p className="mt-4 text-sm text-stone-500 tracking-wide">{t('auth.tagline', lang)}</p>
         </div>
         <div className="login-card overflow-hidden">
           <div className="h-1 bg-gradient-to-r from-gold-500 via-gold-400 to-brand-500" />
-          <div className="p-6">
-            <div className="flex rounded-xl bg-stone-100/80 p-1 mb-6">
-              {(['login', 'register'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`flex-1 rounded-lg py-2.5 text-sm font-medium transition ${
-                    mode === m ? 'bg-white shadow-sm text-brand-700' : 'text-stone-500 hover:text-stone-600'
-                  }`}
-                  onClick={() => setMode(m)}
-                >
-                  {m === 'login' ? t('auth.login', lang) : t('auth.register', lang)}
-                </button>
-              ))}
-            </div>
-            <form onSubmit={onSubmit} className="space-y-4">
+          <div className="p-6 sm:p-8">
+            <form onSubmit={onSubmit} aria-busy={pending !== null} className="space-y-4">
               <div>
-                <label className="text-sm text-stone-600">{t('auth.username', lang)}</label>
-                <input className="input mt-1 bg-white/90" value={username} onChange={(e) => setUsername(e.target.value)} required />
+                <label htmlFor="iams-login-username" className="text-sm text-stone-600">{t('auth.username', lang)}</label>
+                <input id="iams-login-username" className="input mt-1 bg-white/90" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
               </div>
               <div>
-                <label className="text-sm text-stone-600">{t('auth.password', lang)}</label>
+                <label htmlFor="iams-login-password" className="text-sm text-stone-600">{t('auth.password', lang)}</label>
                 <input
+                  id="iams-login-password"
                   className="input mt-1 bg-white/90"
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
                 />
               </div>
-              {mode === 'register' && (
-                <div>
-                  <label className="text-sm text-stone-600">{t('auth.confirm', lang)}</label>
-                  <input
-                    className="input mt-1 bg-white/90"
-                    type="password"
-                    value={confirm}
-                    onChange={(e) => setConfirm(e.target.value)}
-                    required
-                  />
-                </div>
-              )}
-              {error && <p className="text-sm text-red-600">{error}</p>}
-              {msg && <p className="text-sm text-green-600">{msg}</p>}
-              <button type="submit" className="btn-primary w-full shadow-md shadow-brand-600/15">
-                {mode === 'login' ? t('auth.login', lang) : t('auth.register', lang)}
+              <label className="flex items-center gap-2 text-sm text-stone-600">
+                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                {t('auth.remember_admin', lang)}
+              </label>
+              {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+              <button type="submit" disabled={pending !== null} className="btn-primary w-full shadow-md shadow-brand-600/15">
+                {t(pending === 'login' ? 'common.loading' : 'auth.login', lang)}
               </button>
+                <div className="space-y-2 border-t border-brand-100 pt-4">
+                  <button
+                    type="button"
+                    className="btn-secondary w-full border-gold-300 bg-gold-50 text-brand-700 hover:bg-gold-100"
+                    onClick={enterDemo}
+                    disabled={pending !== null}
+                  >
+                    {t(pending === 'demo' ? 'common.loading' : 'auth.demo', lang)}
+                  </button>
+                  <p className="text-center text-xs leading-relaxed text-stone-400">{t('auth.demo_hint', lang)}</p>
+                </div>
             </form>
           </div>
         </div>

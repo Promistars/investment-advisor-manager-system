@@ -1,6 +1,6 @@
 # 🌌 Nova Quant | 智能投顾与全周期资产管理中枢
 
-![Version](https://img.shields.io/badge/Version-2.1.3-blue)
+![Version](https://img.shields.io/badge/Version-3.0.0-blue)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi)
 ![React](https://img.shields.io/badge/React-Frontend-61DAFB?logo=react)
@@ -34,25 +34,39 @@ bash scripts/setup_conda_env.sh    # 创建 env「IAMS」：Python + Node + 全�
 conda activate IAMS
 cd frontend && npm install && cd ..
 
-cp .env.example .env               # 生产环境请修改 SECRET_KEY
+cp .env.example .env               # 本地部署设置
 bash restart_web.sh                 # 默认 http://127.0.0.1:29996/IAMS/
 ```
 
 开发模式（API :8000 + Vite :5173）：`bash start_dev.sh`
 
+### 账户与报告
+
+首次部署可使用 `python scripts/manage_iams_access.py create-client <用户名>` 交互创建用户，再用 `promote-admin <用户名>` 授予管理员角色。使用 HTTPS 访问生产站点，客户报告按账户授权。
+
 ### 2. 数据抓取
 
 ```bash
-conda activate IAMS
-python auto_fetch.py
-python -c "import auto_fetch; auto_fetch.fetch_data_now()"   # 立即补抓
+bash scripts/run_iams_fetch.sh                 # 北京时间周一至周五 18:00 自动更新
+bash scripts/run_iams_fetch.sh --once          # 立即补抓，跳过已更新的数据
+bash scripts/run_iams_fetch.sh --once --force  # 重新拉取 2023 年以来的全部历史
+```
+
+自动任务先更新股票、分红和实时快照，再更新全市场指数；同名沪深指数分别保存。每个来源有独立超时和一次重试，CSV 原子写入，原文件备份在 `backups/auto_fetch_*/`。运行结果见 `.cache/auto_fetch/fetch_status.json`，日志见 `fetch_log.txt`。
+
+没有 systemd、已有 Supervisor 的服务器可使用：
+
+```bash
+python3 scripts/setup_fetch_supervisor.py --config /path/to/supervisord.conf  # 默认连接本机已有的 Supervisor，仅管理 iams-fetch
+python3 scripts/fetch_supervisorctl.py status
+python3 scripts/fetch_supervisorctl.py restart
 ```
 
 ### 3. 服务器长期部署
 
 ```bash
 conda activate IAMS
-bash setup_systemd.sh    # Web + 爬虫 + 每小时探活
+bash setup_systemd.sh    # Web + 爬虫 + 每天 00/06/12/18 点探活
 bash restart_all.sh      # 日常重启
 ```
 
@@ -69,7 +83,7 @@ bash restart_all.sh      # 日常重启
 ├── stock_fetch.py          # 新浪/东财/BaoStock K 线
 ├── db_manager.py           # SQLite 用户与交易
 ├── restart_web.sh          # 生产启动
-├── config/network.env      # 项目代理策略（默认直连）
+├── config/network.env.example  # 可复制为本机 network.env
 ├── systemd/                # systemd 单元模板
 ├── financial_data/         # [本地] 个股 K 线
 └── dividend_data/          # [本地] 分红事件
@@ -85,7 +99,7 @@ bash restart_all.sh      # 日常重启
 
 ## 📜 版本
 
-当前 **2.1.3** — 详见 [CHANGELOG.md](CHANGELOG.md)。
+当前 **3.0.0** — 详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

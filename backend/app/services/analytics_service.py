@@ -16,7 +16,7 @@ import db_manager as db
 import portfolio_engine as pe
 
 BENCHMARK = pe.BENCHMARK_NAME
-ViewMode = Literal["monthly", "quarterly", "yearly", "custom"]
+ViewMode = Literal["monthly", "quarterly", "yearly", "custom", "inception"]
 
 
 def _df_records(df: pd.DataFrame, cols: list[str]) -> list[dict[str, Any]]:
@@ -52,7 +52,8 @@ def _period_bounds(view: ViewMode, account_start: date, global_max: date, *, cli
     last_day_prev_year = datetime(today.year - 1, 12, 31).date()
 
     client_max = min(global_max, last_day_prev_month)
-    max_selectable = client_max if client_mode else global_max
+    # “至今”是开户日至最新行情日，客户视图也不截断到上月末。
+    max_selectable = global_max if view == "inception" else (client_max if client_mode else global_max)
 
     if view == "monthly":
         start, end = first_day_prev_month, last_day_prev_month
@@ -60,6 +61,8 @@ def _period_bounds(view: ViewMode, account_start: date, global_max: date, *, cli
         start, end = first_day_prev_q, last_day_prev_q
     elif view == "yearly":
         start, end = first_day_prev_year, last_day_prev_year
+    elif view == "inception":
+        start, end = account_start, global_max
     else:
         start, end = account_start, max_selectable
 
@@ -69,7 +72,7 @@ def _period_bounds(view: ViewMode, account_start: date, global_max: date, *, cli
     return start, end, max_selectable
 
 
-def available_views(account_start: date) -> list[str]:
+def available_views(account_start: date, *, include_inception: bool = True) -> list[str]:
     today = datetime.now().date()
     lifespan = (today - account_start).days
     keys: list[str] = []
@@ -79,7 +82,9 @@ def available_views(account_start: date) -> list[str]:
         keys.append("quarterly")
     if lifespan >= 365:
         keys.append("yearly")
-        keys.append("custom")
+    keys.append("custom")
+    if include_inception:
+        keys.append("inception")
     return keys
 
 
@@ -102,7 +107,7 @@ def report_name_for_view(view: ViewMode) -> str:
     return ""
 
 
-def build_admin_df(username: str, account: str) -> tuple[pd.DataFrame, date, date, list[str]]:
+def build_admin_df(username: str, account: str, *, activity_events: list | None = None) -> tuple[pd.DataFrame, date, date, list[str]]:
     if not os.path.isdir(pe.DATA_DIR):
         raise FileNotFoundError(f"Missing data dir: {pe.DATA_DIR}")
     if not os.path.isdir(pe.INDEX_DIR):
@@ -118,6 +123,7 @@ def build_admin_df(username: str, account: str) -> tuple[pd.DataFrame, date, dat
         ctx.dividend_book,
         start,
         trades,
+        activity_events=activity_events,
     )
     if admin_df.empty:
         raise ValueError("No simulation data")
@@ -137,6 +143,7 @@ def compute_dashboard(
 ) -> dict[str, Any]:
     admin_df, account_start, global_max, stock_names = build_admin_df(username, account)
     trades = db.get_trades(username, account)
+    view_keys = available_views(account_start)
 
     if view == "custom" and custom_start and custom_end:
         perf_start, perf_end = custom_start, custom_end
@@ -152,7 +159,7 @@ def compute_dashboard(
         return {
             "ok": False,
             "message": "insufficient_data",
-            "available_views": available_views(account_start),
+            "available_views": view_keys,
             "account_start": account_start.isoformat(),
             "global_max_date": global_max.isoformat(),
             "max_selectable_date": max_selectable.isoformat(),
@@ -164,21 +171,19 @@ def compute_dashboard(
     bench_col = f"{BENCHMARK}收盘价"
 
     if client_start_idx == 0:
-        prev_asset, prev_principal, prev_index = 0.0, 0.0, float(admin_df[bench_col].iloc[0])
+        prev_asset, prev_principal = 0.0, 0.0
     else:
         prev_asset = float(admin_df.loc[client_start_idx - 1, "总持仓市值"])
         prev_principal = float(admin_df.loc[client_start_idx - 1, "累计净本金"])
-        prev_index = float(admin_df.loc[client_start_idx - 1, bench_col])
+
+    prev_index = float(c_first[f"{BENCHMARK}前收盘价"])
 
     period_net_inflow = float(c_latest["累计净本金"] - prev_principal)
     period_pnl = float(c_latest["总持仓市值"] - prev_asset - period_net_inflow)
-    period_cost_base = prev_asset + max(0, period_net_inflow)
-    if period_cost_base <= 0:
-        period_cost_base = max(float(client_df["累计净本金"].max()), 1.0)
-
-    portfolio_change = (period_pnl / period_cost_base) * 100
-    index_change = (float(c_latest[bench_col]) / prev_index - 1.0) * 100
-    alpha = portfolio_change - index_change
+    client_df["账户累计收益率"] = ((1 + client_df["账户当日收益率"] / 100).cumprod() - 1) * 100
+    portfolio_change = float(client_df["账户累计收益率"].iloc[-1])
+    benchmark_curve = (client_df[bench_col] / prev_index - 1) * 100 if prev_index > 0 else None
+    index_change = float(benchmark_curve.iloc[-1]) if benchmark_curve is not None else None
 
     as_of_date = pd.Timestamp(c_latest["日期"]).date()
     engine_principal = pe.net_principal_on_date(admin_df, as_of_date)
@@ -198,15 +203,7 @@ def compute_dashboard(
         float((excess_returns.mean() / daily_volatility) * np.sqrt(252)) if daily_volatility > 0 else 0.0
     )
 
-    client_df["区间内累计净流入"] = client_df["累计净本金"] - prev_principal
-    client_df["区间内累计净盈亏"] = client_df["总持仓市值"] - prev_asset - client_df["区间内累计净流入"]
-    client_df["区间成本基数"] = prev_asset + client_df["区间内累计净流入"].clip(lower=0)
-    client_df["账户累计收益率"] = np.where(
-        client_df["区间成本基数"] > 0,
-        (client_df["区间内累计净盈亏"] / client_df["区间成本基数"]) * 100,
-        0.0,
-    )
-    client_df["大盘累计收益率"] = (client_df[bench_col] / prev_index - 1.0) * 100
+    client_df["大盘累计收益率"] = benchmark_curve
 
     chart_cols = ["日期", "账户累计收益率", "大盘累计收益率", "总持仓市值", "累计净本金"]
     charts = _df_records(client_df, chart_cols)
@@ -222,17 +219,18 @@ def compute_dashboard(
         "username": username,
         "view": view,
         "client_mode": client_mode,
-        "available_views": available_views(account_start),
+        "available_views": view_keys,
         "account_start": account_start.isoformat(),
         "global_max_date": global_max.isoformat(),
         "max_selectable_date": max_selectable.isoformat(),
         "period_start": pd.Timestamp(c_first["日期"]).strftime("%Y-%m-%d"),
         "period_end": pd.Timestamp(c_latest["日期"]).strftime("%Y-%m-%d"),
         "kpi": {
+            "period_pnl": round(period_pnl, 2),
             "period_return": round(portfolio_change, 4),
             "benchmark_level": round(float(c_latest[bench_col]), 2),
-            "benchmark_return": round(index_change, 4),
-            "alpha": round(alpha, 4),
+            "benchmark_return": round(index_change, 4) if index_change is not None else None,
+            "alpha": round(portfolio_change - index_change, 4) if index_change is not None else None,
             "total_asset": round(float(c_latest["总持仓市值"]), 2),
             "max_drawdown": round(max_drawdown, 4),
             "sharpe_ratio": round(sharpe_ratio, 4),
@@ -247,12 +245,18 @@ def compute_dashboard(
         "snapshot": {
             "cash": round(float(latest["账户可用现金"]), 2),
             "fees": round(float(latest["累计税费"]), 2),
+            "commission": round(float(latest.get("累计手续费", 0)), 2),
+            "stamp_tax": round(float(latest.get("累计印花税", 0)), 2),
+            "transfer_fee": round(float(latest.get("累计过户费", 0)), 2),
             "as_of": pd.Timestamp(latest["日期"]).strftime("%Y-%m-%d"),
         },
     }
 
+    if client_mode:
+        result.pop("snapshot")
+
     if include_admin and not client_mode:
-        hold_cols = ["日期", "总持仓市值", "账户可用现金", "累计净本金", "累计税费"]
+        hold_cols = ["日期", "总持仓市值", "账户可用现金", "累计净本金", "累计税费", "累计手续费", "累计印花税", "累计过户费"]
         for name in stock_names:
             col = f"{name}_持仓"
             if col in admin_df.columns:

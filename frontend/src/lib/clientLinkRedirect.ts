@@ -1,3 +1,5 @@
+import { clientReportPath } from './paths'
+
 /** 查询参数 ?user=&acc= 形式客户链接 → /client/{user}/{account} */
 export function clientLinkFromQuery(params: URLSearchParams): string | null {
   const user = params.get('user')
@@ -23,5 +25,5 @@ export function clientLinkFromQuery(params: URLSearchParams): string | null {
   }
 
   const qs = q.toString()
-  return `/client/${encodeURIComponent(user)}/${encodeURIComponent(acc)}${qs ? `?${qs}` : ''}`
+  return `${clientReportPath(user, acc)}${qs ? `?${qs}` : ''}`
 }

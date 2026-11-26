@@ -207,46 +207,8 @@ def _merge_to_csv_df(df_adj: pd.DataFrame, df_raw_bs: pd.DataFrame, name: str) -
 
 
 def save_dividend(name: str, bs_code: str) -> None:
-    os.makedirs(DIVIDEND_DIR, exist_ok=True)
-    pure_code = bs_code.split(".")[1]
-    try:
-        df_div = ak.stock_fhps_detail_em(symbol=pure_code)
-    except Exception:
-        return
-    if df_div.empty:
-        return
-
-    def find_col(keywords):
-        for col in df_div.columns:
-            if any(k in col for k in keywords):
-                return col
-        return None
-
-    c_date = find_col(["除权", "除息", "分红日", "派息日"])
-    c_cash = find_col(["派息", "现金", "分红", "派现"])
-    c_send = find_col(["送股", "送红股"])
-    c_trans = find_col(["转增", "转股"])
-    if not c_date:
-        return
-    df_div[c_date] = pd.to_datetime(df_div[c_date], errors="coerce")
-    df_div = df_div.dropna(subset=[c_date])
-    std_div = pd.DataFrame()
-    std_div["日期"] = df_div[c_date].dt.strftime("%Y-%m-%d")
-
-    def deep_clean(series):
-        if series is None:
-            return 0.0
-        return pd.to_numeric(series.astype(str).str.extract(r"(\d+\.?\d*)")[0], errors="coerce").fillna(0.0)
-
-    std_div["每10股派息"] = deep_clean(df_div[c_cash])
-    std_div["每10股送股"] = deep_clean(df_div[c_send])
-    std_div["每10股转增"] = deep_clean(df_div[c_trans])
-    std_div = std_div[std_div["日期"] >= "2023-01-01"]
-    std_div = std_div[
-        (std_div["每10股派息"] > 0) | (std_div["每10股送股"] > 0) | (std_div["每10股转增"] > 0)
-    ]
-    if not std_div.empty:
-        std_div.to_csv(os.path.join(DIVIDEND_DIR, f"{name}_分红.csv"), index=False, encoding="utf-8-sig")
+    from dividend_fetch import save_distributions
+    save_distributions(name, bs_code, DIVIDEND_DIR)
 
 
 def update_stock_config(bs_code: str, name: str) -> None:
@@ -284,6 +246,9 @@ def ingest_new_stock(stock_name: str, start_date: str = "2023-01-01") -> tuple[b
     path = os.path.join(DATA_DIR, f"{stock_name}.csv")
     df_k.to_csv(path, index=False, encoding="utf-8-sig")
     update_stock_config(bs_code, stock_name)
-    save_dividend(stock_name, bs_code)
+    try:
+        save_dividend(stock_name, bs_code)
+    except Exception as error:
+        return True, f"股价已更新，分红待定时任务重试：{error}"
     last_date = df_k["日期"].iloc[-1]
     return True, f"已通过【{channel}】抓取 {len(df_k)} 行，最新交易日 {last_date}。"

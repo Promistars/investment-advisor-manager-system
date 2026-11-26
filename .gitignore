@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
-pages/
+/pages/
 
 # 💡 忽略所有本地生成的财务数据和缓存（千万别传这些！）
 financial_data/
@@ -39,6 +39,7 @@ Thumbs.db
 
 # 🛑 环境变量与机密配置 (防止 API Key 或密码泄露)
 .env
+/.iams-report-link.key
 config/local.env
 secrets.toml
 
@@ -57,3 +58,28 @@ web_build_log.txt
 fetch_log.txt
 iams_healthcheck.log
 
+# Local deployment settings and credentials
+.env.*
+!.env.example
+/config/*.env
+*.key
+*.pem
+*.p12
+*.pfx
+.cloudflared/
+.ssh/
+.vscode/
+# Financial exports, snapshots and SQLite sidecars
+backups/
+exports/
+reports/
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+*.sql
+*.bak
+*.log.*
+*.xls
+*.pdf
+*.zip
+*.tar.gz

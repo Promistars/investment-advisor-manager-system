@@ -1,22 +1,24 @@
-from datetime import datetime, timedelta, timezone
+from hashlib import scrypt
+from hmac import compare_digest
+from secrets import token_bytes
 
-from jose import JWTError, jwt
-
-from app.config import settings
-
-ALGORITHM = "HS256"
+PASSWORD_PREFIX = 'scrypt$'
 
 
-def create_access_token(subject: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": subject, "exp": expire}
-    return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
+def _derive(password: str, salt: bytes) -> bytes:
+    return scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64 << 20)
 
 
-def decode_access_token(token: str) -> str | None:
+def hash_password(password: str) -> str:
+    salt = token_bytes(16)
+    return f'{PASSWORD_PREFIX}{salt.hex()}$' + _derive(password, salt).hex()
+
+
+def verify_password(password: str, stored: str) -> bool:
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
-        sub = payload.get("sub")
-        return sub if isinstance(sub, str) else None
-    except JWTError:
-        return None
+        scheme, salt, expected = stored.split('$')
+        if scheme != 'scrypt':
+            return False
+        return compare_digest(_derive(password, bytes.fromhex(salt)), bytes.fromhex(expected))
+    except ValueError:
+        return False

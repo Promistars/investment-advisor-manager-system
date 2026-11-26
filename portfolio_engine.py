@@ -1,6 +1,8 @@
 """Shared portfolio simulation engine for hall cards and analytics dashboard."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import os
@@ -19,7 +21,7 @@ DIVIDEND_DIR = "dividend_data"
 ACCOUNT_CONFIG_FILE = "account_config.json"
 BENCHMARK_NAME = "上证指数"
 SNAPSHOT_CACHE_DIR = Path(".cache/hall_snapshots")
-ENGINE_VERSION = "2.1.1"
+ENGINE_VERSION = "2.1.5"
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,8 @@ def load_portfolio_df(
     pdf = pd.read_csv(index_path)[["日期", f"{benchmark}收盘价"]]
     pdf["日期"] = pd.to_datetime(pdf["日期"])
 
+    # Compute on the index calendar before filtering by account or report date.
+    closes = pdf.sort_values("日期").set_index("日期")[f"{benchmark}收盘价"]
     for file in stock_files:
         if file not in stock_info:
             continue
@@ -110,12 +114,20 @@ def load_portfolio_df(
         df["日期"] = pd.to_datetime(df["日期"])
         s_name = stock_info[file]
         cols_to_merge = ["日期", f"{s_name}收盘价"]
+        raw_col = f"{s_name}不复权收盘价"
         if "raw_close" in df.columns:
-            df = df.rename(columns={"raw_close": f"{s_name}不复权收盘价"})
-            cols_to_merge.append(f"{s_name}不复权收盘价")
+            # Historical imports and incremental fetches use different headers.
+            raw_prices = pd.to_numeric(df["raw_close"], errors="coerce")
+            if raw_col in df.columns:
+                raw_prices = raw_prices.combine_first(pd.to_numeric(df[raw_col], errors="coerce"))
+            df[raw_col] = raw_prices
+        if raw_col in df.columns:
+            cols_to_merge.append(raw_col)
         pdf = pd.merge(pdf, df[cols_to_merge], on="日期", how="outer")
 
-    return pdf.sort_values("日期").reset_index(drop=True).ffill().bfill()
+    pdf = pdf.sort_values("日期").reset_index(drop=True).ffill().bfill()
+    pdf[f"{benchmark}前收盘价"] = pdf["日期"].map(closes.shift())
+    return pdf
 
 
 def load_dividend_events(stock_names: list[str]) -> dict[str, pd.DataFrame]:
@@ -216,6 +228,9 @@ def build_txns_by_date(
             "qty": float(row["数量(股)"]) if pd.notnull(row["数量(股)"]) else 0.0,
             "price": float(row["成交单价(¥)"]) if pd.notnull(row["成交单价(¥)"]) else 0.0,
             "total": float(row["实际结算总金额(¥)"]),
+            "commission": float(row.get("手续费(¥)", 0) or 0),
+            "stamp_tax": float(row.get("印花税(¥)", 0) or 0),
+            "transfer_fee": float(row.get("过户费(¥)", 0) or 0),
         }
         if include_row_index:
             txn["idx"] = idx
@@ -232,6 +247,7 @@ def run_simulation(
     *,
     include_row_index: bool = False,
     on_invalid_txn: Optional[Callable[[dict], None]] = None,
+    activity_events: Optional[list] = None,
 ) -> pd.DataFrame:
     admin_df = portfolio_df[portfolio_df["日期"].dt.date >= account_start_date].copy().reset_index(drop=True)
     if admin_df.empty:
@@ -244,7 +260,17 @@ def run_simulation(
     total_asset_series = [0.0] * n
     cash_series = [0.0] * n
     daily_fee_series = [0.0] * n
+    daily_commission_series = [0.0] * n
+    daily_stamp_tax_series = [0.0] * n
+    daily_transfer_fee_series = [0.0] * n
     cum_fee_series = [0.0] * n
+    cumulative_commission = 0.0
+    cumulative_stamp_tax = 0.0
+    cumulative_transfer_fee = 0.0
+    peak_inflow_series = [0.0] * n
+    cash_dividends = np.zeros(n)
+    interest_income = np.zeros(n)
+    dividend_tax = np.zeros(n)
     principal_series = [0.0] * n
     holdings_series = {name: [0.0] * n for name in stock_names}
 
@@ -252,30 +278,69 @@ def run_simulation(
     current_cash = 0.0
     cumulative_fees = 0.0
     current_holdings = {name: 0.0 for name in stock_names}
+    current_cost_basis = {name: 0.0 for name in stock_names}
+    cost_basis_series = {name: [0.0] * n for name in stock_names}
+    trading_days = [stamp.date() for stamp in dates]
+    manual = {(d, txn["asset"]) for d, entries in txns_by_date.items()
+              for txn in entries if txn["type"] == "红利入账"}
+    distributions = {}
+    for asset, book in dividend_book.items():
+        for event in book.to_dict("records"):
+            ex = pd.Timestamp(event["日期"]).date()
+            record = event.get("股权登记日")
+            pay = event.get("派息日")
+            paid_on = pd.Timestamp(pay).date() if pd.notna(pay) else ex
+            # Older CSVs contain only ex-date: use the preceding session's holdings.
+            record_idx = (bisect_right(trading_days, pd.Timestamp(record).date()) - 1
+                          if pd.notna(record) else bisect_left(trading_days, ex) - 1)
+            if record_idx < 0:
+                continue
+            record_day = trading_days[record_idx]
+            for due, cash_rate, share_rate in [
+                (paid_on, event["每10股派息"], 0),
+                (ex, 0, event["每10股送股"] + event["每10股转增"]),
+            ]:
+                if not (cash_rate or share_rate):
+                    continue
+                if cash_rate and any((d, asset) in manual for d in (record_day, ex, paid_on)):
+                    continue
+                due_idx = bisect_left(trading_days, due)
+                if due_idx < n and record_idx < due_idx:
+                    distributions.setdefault(due_idx, []).append((asset, record_idx, cash_rate, share_rate))
 
     for i, row in admin_df.iterrows():
         day = row["日期"].date()
+        opening_principal = current_principal
         daily_friction_cost = 0.0
-
-        for asset, qty in current_holdings.items():
-            if qty > 0 and asset in dividend_book:
-                day_div = dividend_book[asset][dividend_book[asset]["日期"] == day]
-                if not day_div.empty:
-                    div_info = day_div.iloc[0]
-                    cash_gain = (qty / 10.0) * div_info["每10股派息"]
-                    if cash_gain > 0:
-                        current_cash += cash_gain
-                    new_shares = (qty / 10.0) * (div_info["每10股送股"] + div_info["每10股转增"])
-                    if new_shares > 0:
-                        current_holdings[asset] += new_shares
+        for asset, record_idx, cash_rate, share_rate in distributions.get(i, []):
+            qty = holdings_series[asset][record_idx]
+            if qty <= 0:
+                continue
+            if cash_rate:
+                gross = Decimal(str(qty)) * Decimal(str(cash_rate)) / 10
+                cash_gain = float(gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                cash_dividends[i] += cash_gain
+                current_cash += cash_gain
+                current_cost_basis[asset] -= cash_gain
+                if activity_events is not None:
+                    activity_events.append((day, "红利入账", asset, cash_gain))
+            if share_rate:
+                new_shares = qty * share_rate / 10
+                current_holdings[asset] += new_shares
+                if activity_events is not None:
+                    activity_events.append((day, "送转股", asset, new_shares))
 
         for txn in txns_by_date.get(day, []):
             is_valid = True
             t_type = txn["type"]
+            commission = txn["commission"]
+            stamp_tax = txn["stamp_tax"]
+            transfer_fee = txn["transfer_fee"]
 
             if t_type == "转入本金":
                 current_cash += txn["total"]
                 current_principal += txn["total"]
+                peak_inflow_series[i] = max(peak_inflow_series[i], current_principal - opening_principal)
             elif t_type == "提取现金":
                 if current_cash >= txn["total"]:
                     current_cash -= txn["total"]
@@ -287,6 +352,7 @@ def run_simulation(
                     is_valid = False
                 else:
                     current_holdings[txn["asset"]] += txn["qty"]
+                    current_cost_basis[txn["asset"]] += txn["total"]
                     current_cash -= txn["total"]
                     diff = txn["total"] - (txn["qty"] * txn["price"])
                     if diff > 0:
@@ -295,11 +361,32 @@ def run_simulation(
                 if not txn["asset"] or current_holdings.get(txn["asset"], 0) < txn["qty"]:
                     is_valid = False
                 else:
+                    current_cost_basis[txn["asset"]] -= txn["total"]
                     current_holdings[txn["asset"]] -= txn["qty"]
                     current_cash += txn["total"]
                     diff = (txn["qty"] * txn["price"]) - txn["total"]
                     if diff > 0:
                         daily_friction_cost += diff
+            elif t_type in {"红利入账", "利息归本"}:
+                current_cash += txn["total"]
+                if t_type == "红利入账" and txn["asset"] in current_cost_basis:
+                    current_cost_basis[txn["asset"]] -= txn["total"]
+            elif t_type in {"内部转入", "内部借入"}:
+                current_cash += txn["total"]
+            elif t_type in {"内部转出", "内部归还"}:
+                if current_cash >= txn["total"]:
+                    current_cash -= txn["total"]
+                else:
+                    is_valid = False
+            elif t_type == "股息红利差异扣税":
+                if current_cash >= txn["total"]:
+                    current_cash -= txn["total"]
+                    if txn["asset"] in current_cost_basis:
+                        current_cost_basis[txn["asset"]] += txn["total"]
+                else:
+                    is_valid = False
+            elif t_type == "指定交易":
+                pass
             elif t_type == "提取管理费(内扣)":
                 if current_cash >= txn["total"]:
                     current_cash -= txn["total"]
@@ -313,6 +400,27 @@ def run_simulation(
                     on_invalid_txn(txn)
                 continue
 
+            if t_type == "红利入账":
+                cash_dividends[i] += txn["total"]
+            elif t_type == "利息归本":
+                interest_income[i] += txn["total"]
+            elif t_type == "股息红利差异扣税":
+                dividend_tax[i] += txn["total"]
+
+            if activity_events is not None:
+                activity_events.append((day, t_type, txn["asset"], txn["total"]))
+
+            explicit_friction = commission + stamp_tax + transfer_fee
+            if explicit_friction > 0:
+                # 对账单字段优先；替换上面由成交额差值推算出的损耗。
+                if t_type in {"买入股票", "卖出股票"}:
+                    inferred = abs(txn["total"] - txn["qty"] * txn["price"])
+                    daily_friction_cost -= inferred
+                daily_friction_cost += explicit_friction
+                daily_commission_series[i] += commission
+                daily_stamp_tax_series[i] += stamp_tax
+                daily_transfer_fee_series[i] += transfer_fee
+
         total_market_val = 0.0
         for name in stock_names:
             raw_col = f"{name}不复权收盘价"
@@ -322,19 +430,38 @@ def run_simulation(
         total_asset_series[i] = current_cash + total_market_val
         cash_series[i] = current_cash
         daily_fee_series[i] = daily_friction_cost
+        cumulative_commission += daily_commission_series[i]
+        cumulative_stamp_tax += daily_stamp_tax_series[i]
+        cumulative_transfer_fee += daily_transfer_fee_series[i]
         cumulative_fees += daily_friction_cost
         cum_fee_series[i] = cumulative_fees
         principal_series[i] = current_principal
         for name in stock_names:
             holdings_series[name][i] = current_holdings[name]
+            # A position closed at session end starts a new basis on repurchase.
+            if current_holdings[name] == 0:
+                current_cost_basis[name] = 0.0
+            cost_basis_series[name][i] = current_cost_basis[name]
 
     admin_df["总持仓市值"] = total_asset_series
     admin_df["账户可用现金"] = cash_series
     admin_df["当日产生税费"] = daily_fee_series
     admin_df["累计税费"] = cum_fee_series
+    admin_df["累计手续费"] = np.cumsum(daily_commission_series)
+    admin_df["累计印花税"] = np.cumsum(daily_stamp_tax_series)
+    admin_df["累计过户费"] = np.cumsum(daily_transfer_fee_series)
+    admin_df["当日现金分红"] = cash_dividends
+    admin_df["当日利息归本"] = interest_income
+    admin_df["当日红利补税"] = dividend_tax
+    admin_df["广义净入金"] = peak_inflow_series
     admin_df["累计净本金"] = principal_series
     for name in stock_names:
         admin_df[f"{name}_持仓"] = holdings_series[name]
+        admin_df[f"{name}_持仓成本"] = cost_basis_series[name]
+        admin_df[f"{name}_成本价"] = np.divide(
+            cost_basis_series[name], holdings_series[name],
+            out=np.zeros(n, dtype=float), where=np.asarray(holdings_series[name]) > 0,
+        )
 
     return admin_df
 
@@ -349,17 +476,22 @@ def enrich_admin_metrics(
     admin_df = admin_df.copy()
     admin_df["每日净流入"] = admin_df["累计净本金"].diff().fillna(admin_df["累计净本金"])
     admin_df["前日总资产"] = admin_df["总持仓市值"].shift(1).fillna(0)
-    admin_df["单日成本基数"] = admin_df["前日总资产"] + admin_df["每日净流入"].clip(lower=0)
+    previous_dividend = admin_df["当日现金分红"].shift(fill_value=0)
+    admin_df["单日成本基数"] = admin_df["前日总资产"] - previous_dividend + admin_df["广义净入金"]
     admin_df["单日盈亏"] = admin_df["总持仓市值"] - admin_df["前日总资产"] - admin_df["每日净流入"]
-    admin_df["账户当日收益率"] = np.where(
+    # Reconcile the performance calendar separately from the cash ledger.
+    performance_pnl = (admin_df["单日盈亏"] + previous_dividend - admin_df["当日现金分红"]
+                       - admin_df["当日利息归本"] + admin_df["当日红利补税"])
+    admin_df["账户当日收益率"] = np.round(np.where(
         admin_df["单日成本基数"] > 0,
-        (admin_df["单日盈亏"] / admin_df["单日成本基数"]) * 100,
+        (performance_pnl / admin_df["单日成本基数"]) * 100,
         0.0,
-    )
+    ), 2)
     admin_df["精确组合净值"] = (1.0 + admin_df["账户当日收益率"] / 100.0).cumprod()
     bench_col = f"{benchmark}收盘价"
     if bench_col in admin_df.columns:
-        admin_df["大盘当日收益率"] = admin_df[bench_col].pct_change().fillna(0) * 100
+        previous = admin_df.get(f"{benchmark}前收盘价", admin_df[bench_col].shift())
+        admin_df["大盘当日收益率"] = (admin_df[bench_col] / previous.where(previous > 0) - 1) * 100
     return admin_df
 
 
@@ -371,7 +503,8 @@ def snapshot_from_admin_df(admin_df: pd.DataFrame) -> AccountSnapshot:
     principal = float(latest["累计净本金"])
     total_asset = float(latest["总持仓市值"])
     pnl = total_asset - principal
-    pnl_pct = (pnl / principal * 100) if principal > 0 else 0.0
+    metrics = admin_df if "精确组合净值" in admin_df else enrich_admin_metrics(admin_df)
+    pnl_pct = (float(metrics["精确组合净值"].iloc[-1]) - 1) * 100
     as_of = pd.Timestamp(latest["日期"]).strftime("%Y-%m-%d")
     return AccountSnapshot(
         principal=principal,

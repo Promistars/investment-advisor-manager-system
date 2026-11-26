@@ -8,14 +8,14 @@ if str(ROOT) not in sys.path:
 from fastapi import APIRouter, Depends
 
 import portfolio_engine as pe
-from app.deps import get_current_user
+from app.deps import get_current_user, require_mutable_user
 from app.schemas.auth import MessageResponse
 
 router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
 
 @router.post("/refresh-pnl", response_model=MessageResponse)
-def refresh_pnl(user: str = Depends(get_current_user)):
+def refresh_pnl(user: str = Depends(require_mutable_user)):
     pe.invalidate_user_snapshots(user)
     accounts = __import__("db_manager").get_user_accounts(user)
     if accounts:
@@ -24,7 +24,7 @@ def refresh_pnl(user: str = Depends(get_current_user)):
 
 
 @router.post("/reset-prefs", response_model=MessageResponse)
-def reset_prefs(user: str = Depends(get_current_user)):
+def reset_prefs(user: str = Depends(require_mutable_user)):
     from app.services import prefs_service
 
     prefs_service.reset_user_prefs(user)

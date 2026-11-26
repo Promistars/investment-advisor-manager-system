@@ -41,19 +41,16 @@ export function fmtMoney(n: number, prefs: UserPrefs | Lang = 'zh', compact = fa
   return `¥${n.toLocaleString(localeForLang(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
-export function fmtPct(n: number, signed = true) {
-  if (!Number.isFinite(n)) return '—'
+export function fmtPct(n: number | null, signed = true) {
+  if (n == null || !Number.isFinite(n)) return '—'
   const prefix = signed && n > 0 ? '+' : ''
   return `${prefix}${n.toFixed(2)}%`
 }
 
-export function pnlClass(value: number, prefs: UserPrefs) {
-  const cn = pnlColorsForLang(prefs.lang) === 'cn'
-  const up = cn ? 'pnl-up-cn' : 'pnl-up-west'
-  const down = cn ? 'pnl-down-cn' : 'pnl-down-west'
-  if (value > 0) return up
-  if (value < 0) return down
-  return 'text-stone-500'
+export function pnlClass(value: number | null | undefined, prefs: Pick<UserPrefs, 'lang'>) {
+  if (value == null || !Number.isFinite(value) || value === 0) return 'pnl-flat'
+  const red = (value > 0) === (pnlColorsForLang(prefs.lang) === 'cn')
+  return red ? 'pnl-red' : 'pnl-green'
 }
 
 export function fmtDate(iso: string, prefs: UserPrefs) {

@@ -17,7 +17,7 @@ if systemctl --user is-enabled iams-web.service &>/dev/null; then
     echo "  👉 Web (systemd: iams-web.service, 端口 $PORT)"
     echo "  👉 爬虫调度 (systemd: iams-fetch.service)"
     echo "  🌐 访问地址: http://127.0.0.1:$PORT/IAMS/"
-    echo "  ⏱️  探活: iams-healthcheck.timer（约每 1h，被杀后自动恢复）"
+    echo "  ⏱️  探活: iams-healthcheck.timer（每天 00/06/12/18 点，被杀后自动恢复）"
     systemctl --user --no-pager status iams-web.service iams-fetch.service 2>/dev/null | head -20 || true
     echo "=================================================="
     exit 0

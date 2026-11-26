@@ -11,13 +11,15 @@ if str(ROOT) not in sys.path:
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from auto_fetch import initialize_added_buys
 import db_manager as db
-from app.deps import get_current_user
+from app.deps import get_current_user, require_mutable_user
 from app.schemas.auth import MessageResponse
 from app.services import account_config, admin_service, billing_service
 from app.services.analytics_service import build_admin_df
 
 router = APIRouter(prefix="/accounts/{account_name}/admin", tags=["admin"])
+FEE_TYPES = {"提取管理费(内扣)", "结账重置(外付)"}
 
 
 class AppendTradeBody(BaseModel):
@@ -27,6 +29,9 @@ class AppendTradeBody(BaseModel):
     数量股: float | None = None
     成交单价: float | None = None
     实际结算总金额: float
+    手续费: float = 0
+    印花税: float = 0
+    过户费: float = 0
 
 
 class BillingQuery(BaseModel):
@@ -46,6 +51,14 @@ class RemoveTradesBody(BaseModel):
     indices: list[int]
 
 
+def _require_billable_account(user: str, account_name: str) -> None:
+    meta = db.get_account_meta(user, account_name)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if meta["is_house_account"]:
+        raise HTTPException(status_code=403, detail="House accounts do not participate in management-fee billing")
+
+
 @router.get("")
 def get_admin_bundle(
     account_name: str,
@@ -59,7 +72,14 @@ def get_admin_bundle(
     try:
         cs = date.fromisoformat(custom_start) if custom_start else None
         ce = date.fromisoformat(custom_end) if custom_end else None
-        return admin_service.build_admin_bundle(user, account_name, view=view, custom_start=cs, custom_end=ce)
+        bundle = admin_service.build_admin_bundle(user, account_name, view=view, custom_start=cs, custom_end=ce)
+        meta = db.get_account_meta(user, account_name) or {}
+        bundle["account_meta"] = {
+            "account_kind": meta.get("account_kind", "managed"),
+            "is_house_account": bool(meta.get("is_house_account", False)),
+            "parent_account_name": meta.get("parent_account_name"),
+        }
+        return bundle
     except (FileNotFoundError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -80,11 +100,13 @@ def get_suggested_price(
 
 
 @router.post("/trades/append", response_model=MessageResponse)
-def append_trade(account_name: str, body: AppendTradeBody, user: str = Depends(get_current_user)):
+def append_trade(account_name: str, body: AppendTradeBody, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
-    if body.实际结算总金额 <= 0:
+    if body.实际结算总金额 <= 0 and body.操作类型 != "指定交易":
         raise HTTPException(status_code=400, detail="Amount must be > 0")
+    if db.is_house_account(user, account_name) and body.操作类型 in FEE_TYPES:
+        raise HTTPException(status_code=403, detail="House accounts do not accept management-fee transactions")
     df = db.get_trades(user, account_name)
     row = {
         "日期": body.日期,
@@ -93,15 +115,22 @@ def append_trade(account_name: str, body: AppendTradeBody, user: str = Depends(g
         "数量(股)": body.数量股,
         "成交单价(¥)": body.成交单价,
         "实际结算总金额(¥)": body.实际结算总金额,
+        "手续费(¥)": body.手续费,
+        "印花税(¥)": body.印花税,
+        "过户费(¥)": body.过户费,
     }
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    try:
+        initialize_added_buys(db.get_trades(user, account_name), df)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     db.save_trades(user, account_name, df)
     account_config.save_last_type(user, account_name, body.操作类型)
     return MessageResponse(message="saved")
 
 
 @router.post("/trades/remove-indices", response_model=MessageResponse)
-def remove_trade_indices(account_name: str, body: RemoveTradesBody, user: str = Depends(get_current_user)):
+def remove_trade_indices(account_name: str, body: RemoveTradesBody, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     df = db.get_trades(user, account_name)
@@ -115,8 +144,7 @@ def remove_trade_indices(account_name: str, body: RemoveTradesBody, user: str = 
 
 @router.post("/billing/preview")
 def billing_preview(account_name: str, body: BillingQuery, user: str = Depends(get_current_user)):
-    if not db.get_account_id(user, account_name):
-        raise HTTPException(status_code=404, detail="Account not found")
+    _require_billable_account(user, account_name)
     admin_df, start, _, _ = build_admin_df(user, account_name)
     trades = db.get_trades(user, account_name)
     mode = "pct" if body.target_mode != "asset" else "asset"
@@ -137,8 +165,7 @@ def billing_historical_preview(
     body: BillingActionBody,
     user: str = Depends(get_current_user),
 ):
-    if not db.get_account_id(user, account_name):
-        raise HTTPException(status_code=404, detail="Account not found")
+    _require_billable_account(user, account_name)
     if not body.manual_date:
         raise HTTPException(status_code=400, detail="manual_date required")
     admin_df, start, _, _ = build_admin_df(user, account_name)
@@ -157,9 +184,8 @@ def billing_historical_preview(
 
 
 @router.post("/billing/execute", response_model=MessageResponse)
-def billing_execute(account_name: str, body: BillingActionBody, user: str = Depends(get_current_user)):
-    if not db.get_account_id(user, account_name):
-        raise HTTPException(status_code=404, detail="Account not found")
+def billing_execute(account_name: str, body: BillingActionBody, user: str = Depends(require_mutable_user)):
+    _require_billable_account(user, account_name)
     admin_df, start, global_max, _ = build_admin_df(user, account_name)
     trades = db.get_trades(user, account_name)
     mode = "pct" if body.target_mode != "asset" else "asset"
@@ -178,7 +204,9 @@ def billing_execute(account_name: str, body: BillingActionBody, user: str = Depe
             raise HTTPException(status_code=400, detail="Target not reached")
         txn_date = global_max
         fee = state["fee_amount"]
-        watermark = state["target_asset"] - fee if body.action == "internal" else state["target_asset"]
+        watermark = billing_service.settlement_watermark(
+            state["target_asset"], fee, internal=body.action == "internal"
+        )
         txn_type = "提取管理费(内扣)" if body.action == "internal" else "结账重置(外付)"
     elif body.action in ("manual_internal", "manual_external"):
         if not body.manual_date or body.manual_fee is None:
@@ -197,7 +225,9 @@ def billing_execute(account_name: str, body: BillingActionBody, user: str = Depe
             raise HTTPException(status_code=400, detail="Historical preview failed")
         txn_date = date.fromisoformat(body.manual_date)
         fee = body.manual_fee
-        watermark = hist["target_hist_watermark"] - fee if body.action == "manual_internal" else hist["target_hist_watermark"]
+        watermark = billing_service.settlement_watermark(
+            hist["target_hist_watermark"], fee, internal=body.action == "manual_internal"
+        )
         txn_type = "提取管理费(内扣)" if body.action == "manual_internal" else "结账重置(外付)"
     else:
         raise HTTPException(status_code=400, detail="Invalid action")

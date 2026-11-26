@@ -15,6 +15,15 @@ if str(ROOT) not in sys.path:
 BillingMode = Literal["pct", "asset"]
 
 
+def settlement_watermark(target_asset: float, fee_amount: float, *, internal: bool) -> float:
+    """Return the next-cycle base after a fee settlement.
+
+    An internal fee leaves the managed account, so it reduces the new base.
+    An externally paid fee never touches account assets and leaves the base intact.
+    """
+    return max(0.0, float(target_asset) - float(fee_amount)) if internal else float(target_asset)
+
+
 def _sniff_col(df: pd.DataFrame, keywords: list[str], default: str) -> str:
     if df.empty:
         return default
@@ -210,6 +219,9 @@ def append_billing_trade(
         "数量(股)": 1,
         "成交单价(¥)": watermark,
         "实际结算总金额(¥)": fee_amount,
+        "手续费(¥)": 0,
+        "印花税(¥)": 0,
+        "过户费(¥)": 0,
     }
     merged = pd.concat([trades_df, pd.DataFrame([new_row])], ignore_index=True)
     merged["日期"] = pd.to_datetime(merged["日期"]).dt.date

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 import db_manager as db
-from app.deps import get_current_user
+from app.deps import get_current_user, require_mutable_user
 from app.schemas.auth import MessageResponse
 
 router = APIRouter(prefix="/accounts/{account_name}/commentaries", tags=["commentaries"])
@@ -29,6 +29,8 @@ _FONT_CSS = """
 def apply_magic_format(raw_text: str) -> str:
     if not raw_text:
         return ""
+    # 富文本编辑器会回传已保存内容；先移除旧样式头，避免每次保存重复叠加。
+    raw_text = raw_text.replace(_FONT_CSS, "")
     res = re.sub(
         r"\[([^\]]+)\]\((http[^)]+)\)",
         r'<a href="\2" target="_blank" style="color: #3b82f6; text-decoration: underline;">\1</a>',
@@ -71,7 +73,7 @@ def get_commentary(account_name: str, report_name: str, user: str = Depends(get_
 
 
 @router.put("/{report_name}", response_model=MessageResponse)
-def save_commentary(account_name: str, report_name: str, body: CommentaryBody, user: str = Depends(get_current_user)):
+def save_commentary(account_name: str, report_name: str, body: CommentaryBody, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     db.save_commentary(user, account_name, report_name, apply_magic_format(body.html))
@@ -79,7 +81,7 @@ def save_commentary(account_name: str, report_name: str, body: CommentaryBody, u
 
 
 @router.delete("/{report_name}", response_model=MessageResponse)
-def delete_commentary(account_name: str, report_name: str, user: str = Depends(get_current_user)):
+def delete_commentary(account_name: str, report_name: str, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     db.delete_commentary(user, account_name, report_name)

@@ -8,7 +8,8 @@ Type=simple
 WorkingDirectory=@IAMS_ROOT@
 ExecStart=@IAMS_ROOT@/scripts/run_with_iams_env.sh @IAMS_ROOT@/scripts/run_iams_web.sh
 EnvironmentFile=-@IAMS_ROOT@/config/network.env
-Restart=no
+Restart=on-failure
+RestartSec=5
 StandardOutput=append:@IAMS_ROOT@/web_log.txt
 StandardError=append:@IAMS_ROOT@/web_log.txt
 

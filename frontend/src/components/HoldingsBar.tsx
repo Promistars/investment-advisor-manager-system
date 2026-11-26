@@ -9,7 +9,7 @@ export function HoldingsBar({
   items,
   asOf,
 }: {
-  items: Array<{ name: string; value: number; shares: number; pct: number }>
+  items: Array<{ name: string; value: number; shares: number; pct: number; cost_price?: number }>
   asOf: string
 }) {
   const { prefs } = useAuth()
@@ -52,7 +52,10 @@ export function HoldingsBar({
           <div>{t('holdings.value', lang)}: {fmtMoney(hovered.value, prefs)}</div>
           <div>{hovered.pct.toFixed(2)}%</div>
           {hovered.shares > 0 && (
-            <div>{t('holdings.shares', lang)}: {hovered.shares.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}</div>
+            <>
+              <div>{t('holdings.shares', lang)}: {hovered.shares.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}</div>
+              <div>{t('holdings.cost_price', lang)}: ¥{(hovered.cost_price ?? 0).toFixed(3)}</div>
+            </>
           )}
         </div>
       )}

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 import db_manager as db
 import portfolio_engine as pe
-from app.deps import get_current_user
+from app.deps import get_current_user, require_mutable_user
 from app.schemas.accounts import AccountCreateRequest, AccountSummary, FeeTotalResponse, StartDateUpdate
 from app.schemas.auth import MessageResponse
 
@@ -54,11 +54,18 @@ def list_accounts(user: str = Depends(get_current_user)):
     out: list[AccountSummary] = []
     for acc in accounts:
         snap = snaps.get(acc["name"])
-        fees = _fees_from_trades(db.get_trades(user, acc["name"]))
+        is_house = acc.get("account_kind") == "house"
+        fees = 0.0 if is_house else _fees_from_trades(db.get_trades(user, acc["name"]))
+        identity = {
+            "account_kind": acc.get("account_kind", "managed"),
+            "is_house_account": is_house,
+            "parent_account_name": acc.get("parent_account_name"),
+        }
         if snap:
             out.append(
                 AccountSummary(
                     name=acc["name"],
+                    **identity,
                     last_accessed=acc.get("last_accessed"),
                     principal=snap.principal,
                     pnl=snap.pnl,
@@ -69,14 +76,21 @@ def list_accounts(user: str = Depends(get_current_user)):
                 )
             )
         else:
-            out.append(AccountSummary(name=acc["name"], last_accessed=acc.get("last_accessed"), fees_collected=fees))
+            out.append(
+                AccountSummary(
+                    name=acc["name"],
+                    **identity,
+                    last_accessed=acc.get("last_accessed"),
+                    fees_collected=fees,
+                )
+            )
     return out
 
 
 @router.get("/fee-total", response_model=FeeTotalResponse)
 def total_management_fees(user: str = Depends(get_current_user)):
     """Sum all internal/external fee settlements across the user's accounts."""
-    accounts = db.get_user_accounts(user)
+    accounts = [a for a in db.get_user_accounts(user) if a.get("account_kind") != "house"]
     total = 0.0
     for acc in accounts:
         total += _fees_from_trades(db.get_trades(user, acc["name"]))
@@ -84,7 +98,7 @@ def total_management_fees(user: str = Depends(get_current_user)):
 
 
 @router.post("", response_model=MessageResponse)
-def create_account(body: AccountCreateRequest, user: str = Depends(get_current_user)):
+def create_account(body: AccountCreateRequest, user: str = Depends(require_mutable_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Empty account name")
@@ -95,14 +109,17 @@ def create_account(body: AccountCreateRequest, user: str = Depends(get_current_u
 
 
 @router.delete("/{account_name}", response_model=MessageResponse)
-def delete_account(account_name: str, user: str = Depends(get_current_user)):
+def delete_account(account_name: str, user: str = Depends(require_mutable_user)):
+    meta = db.get_account_meta(user, account_name)
+    if meta and meta["is_house_account"]:
+        raise HTTPException(status_code=400, detail="Delete the linked managed account to remove its house account")
     if not db.delete_account(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     return MessageResponse(message="deleted")
 
 
 @router.post("/{account_name}/touch", response_model=MessageResponse)
-def touch_account(account_name: str, user: str = Depends(get_current_user)):
+def touch_account(account_name: str, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     db.update_account_access(user, account_name)
@@ -122,7 +139,7 @@ def get_start_date(account_name: str, user: str = Depends(get_current_user)):
 
 
 @router.put("/{account_name}/start-date", response_model=MessageResponse)
-def set_start_date(account_name: str, body: StartDateUpdate, user: str = Depends(get_current_user)):
+def set_start_date(account_name: str, body: StartDateUpdate, user: str = Depends(require_mutable_user)):
     if not db.get_account_id(user, account_name):
         raise HTTPException(status_code=404, detail="Account not found")
     from datetime import date

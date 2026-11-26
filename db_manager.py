@@ -4,6 +4,10 @@ import pandas as pd
 from datetime import datetime
 
 DB_FILE = "trading_system.db"
+TRADE_COLUMNS = [
+    '日期', '操作类型', '标的', '数量(股)', '成交单价(¥)', '实际结算总金额(¥)',
+    '手续费(¥)', '印花税(¥)', '过户费(¥)',
+]
 
 def get_conn():
     return sqlite3.connect(DB_FILE)
@@ -27,10 +31,19 @@ def init_db():
                 user_id INTEGER NOT NULL,
                 account_name TEXT NOT NULL,
                 last_accessed DATETIME,
+                account_kind TEXT NOT NULL DEFAULT 'managed',
+                parent_account_id INTEGER,
                 FOREIGN KEY (user_id) REFERENCES users (id),
+                FOREIGN KEY (parent_account_id) REFERENCES accounts (id),
                 UNIQUE(user_id, account_name)
             )
         ''')
+        account_columns = {row[1] for row in cursor.execute("PRAGMA table_info(accounts)").fetchall()}
+        if "account_kind" not in account_columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'managed'")
+        if "parent_account_id" not in account_columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN parent_account_id INTEGER")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_accounts_parent ON accounts(parent_account_id)")
         # 3. 交易流水表
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS trades (
@@ -42,36 +55,19 @@ def init_db():
                 "数量(股)" REAL,
                 "成交单价(¥)" REAL,
                 "实际结算总金额(¥)" REAL,
+                "手续费(¥)" REAL NOT NULL DEFAULT 0,
+                "印花税(¥)" REAL NOT NULL DEFAULT 0,
+                "过户费(¥)" REAL NOT NULL DEFAULT 0,
                 FOREIGN KEY (account_id) REFERENCES accounts (id)
             )
         ''')
+        trade_columns = {row[1] for row in cursor.execute("PRAGMA table_info(trades)").fetchall()}
+        for column in ('手续费(¥)', '印花税(¥)', '过户费(¥)'):
+            if column not in trade_columns:
+                cursor.execute(f'ALTER TABLE trades ADD COLUMN "{column}" REAL NOT NULL DEFAULT 0')
         conn.commit()
 
 # --- 用户管理接口 ---
-def verify_user(username, password):
-    with get_conn() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id FROM users WHERE username=? AND password=?", (username, password))
-        return cursor.fetchone() is not None
-
-def register_user(username, password):
-    with get_conn() as conn:
-        cursor = conn.cursor()
-        try:
-            cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", (username, password))
-            conn.commit()
-            return True, "注册成功"
-        except sqlite3.IntegrityError:
-            return False, "用户名已存在"
-
-def update_password(username, old_pwd, new_pwd):
-    with get_conn() as conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE users SET password=? WHERE username=? AND password=?", (new_pwd, username, old_pwd))
-        conn.commit()
-        return cursor.rowcount > 0
-
-# --- 账户管理接口 ---
 def get_user_id(username):
     with get_conn() as conn:
         cursor = conn.cursor()
@@ -84,20 +80,70 @@ def get_user_accounts(username):
     if not user_id: return []
     with get_conn() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT account_name, last_accessed FROM accounts WHERE user_id=? ORDER BY last_accessed DESC", (user_id,))
-        return [{"name": row[0], "last_accessed": row[1]} for row in cursor.fetchall()]
+        cursor.execute(
+            """
+            SELECT a.account_name, a.last_accessed, a.account_kind, p.account_name
+            FROM accounts a
+            LEFT JOIN accounts p ON p.id = a.parent_account_id
+            WHERE a.user_id=?
+            ORDER BY a.last_accessed DESC, a.id DESC
+            """,
+            (user_id,),
+        )
+        return [
+            {
+                "name": row[0],
+                "last_accessed": row[1],
+                "account_kind": row[2] or "managed",
+                "parent_account_name": row[3],
+            }
+            for row in cursor.fetchall()
+        ]
 
-def create_account(username, account_name):
+def create_account(username, account_name, *, account_kind="managed", parent_account_id=None):
     user_id = get_user_id(username)
+    if not user_id:
+        return False
     with get_conn() as conn:
         cursor = conn.cursor()
         try:
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            cursor.execute("INSERT INTO accounts (user_id, account_name, last_accessed) VALUES (?, ?, ?)", (user_id, account_name, now_str))
+            cursor.execute(
+                "INSERT INTO accounts (user_id, account_name, last_accessed, account_kind, parent_account_id) VALUES (?, ?, ?, ?, ?)",
+                (user_id, account_name, now_str, account_kind, parent_account_id),
+            )
             conn.commit()
             return True
         except sqlite3.IntegrityError:
             return False
+
+def get_account_meta(username, account_name):
+    user_id = get_user_id(username)
+    if not user_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT a.id, a.account_kind, a.parent_account_id, p.account_name
+            FROM accounts a
+            LEFT JOIN accounts p ON p.id = a.parent_account_id
+            WHERE a.user_id=? AND a.account_name=?
+            """,
+            (user_id, account_name),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0],
+        "account_kind": row[1] or "managed",
+        "is_house_account": (row[1] or "managed") == "house",
+        "parent_account_id": row[2],
+        "parent_account_name": row[3],
+    }
+
+def is_house_account(username, account_name):
+    meta = get_account_meta(username, account_name)
+    return bool(meta and meta["is_house_account"])
 
 def update_account_access(username, account_name):
     user_id = get_user_id(username)
@@ -119,9 +165,10 @@ def get_account_id(username, account_name):
 def get_trades(username, account_name):
     acc_id = get_account_id(username, account_name)
     if not acc_id:
-        return pd.DataFrame(columns=['日期', '操作类型', '标的', '数量(股)', '成交单价(¥)', '实际结算总金额(¥)'])
+        return pd.DataFrame(columns=TRADE_COLUMNS)
     with get_conn() as conn:
-        df = pd.read_sql_query("SELECT 日期, 操作类型, 标的, \"数量(股)\", \"成交单价(¥)\", \"实际结算总金额(¥)\" FROM trades WHERE account_id=?", conn, params=(acc_id,))
+        quoted = ", ".join(f'"{col}"' for col in TRADE_COLUMNS)
+        df = pd.read_sql_query(f"SELECT {quoted} FROM trades WHERE account_id=? ORDER BY 日期, id", conn, params=(acc_id,))
         if not df.empty:
             df['日期'] = pd.to_datetime(df['日期'])
         return df
@@ -129,7 +176,7 @@ def get_trades(username, account_name):
 def get_all_trades_for_user(username):
     """Single query: all account trade logs for hall batch P/L."""
     user_id = get_user_id(username)
-    cols = ['日期', '操作类型', '标的', '数量(股)', '成交单价(¥)', '实际结算总金额(¥)']
+    cols = TRADE_COLUMNS
     empty = pd.DataFrame(columns=cols)
     if not user_id:
         return {}
@@ -137,11 +184,12 @@ def get_all_trades_for_user(username):
         df = pd.read_sql_query(
             """
             SELECT a.account_name, t.日期, t.操作类型, t.标的,
-                   t."数量(股)", t."成交单价(¥)", t."实际结算总金额(¥)"
+                   t."数量(股)", t."成交单价(¥)", t."实际结算总金额(¥)",
+                   t."手续费(¥)", t."印花税(¥)", t."过户费(¥)"
             FROM trades t
             JOIN accounts a ON t.account_id = a.id
             WHERE a.user_id = ?
-            ORDER BY a.account_name, t.日期
+            ORDER BY a.account_name, t.日期, t.id
             """,
             conn,
             params=(user_id,),
@@ -166,6 +214,10 @@ def save_trades(username, account_name, df):
     
     # 准备写入数据库的数据，追加 account_id
     df_to_save = df.copy()
+    for col in TRADE_COLUMNS:
+        if col not in df_to_save.columns:
+            df_to_save[col] = 0.0 if col in {'手续费(¥)', '印花税(¥)', '过户费(¥)'} else None
+    df_to_save = df_to_save[TRADE_COLUMNS]
     df_to_save['account_id'] = acc_id
     
     with get_conn() as conn:
@@ -186,17 +238,23 @@ def save_trades(username, account_name, df):
 
 def delete_account(username, account_name):
     """安全删除账户及其所有关联的交易流水"""
-    user_id = get_user_id(username)
-    acc_id = get_account_id(username, account_name)
-    if not acc_id: 
+    meta = get_account_meta(username, account_name)
+    if not meta:
         return False
-        
+
     with get_conn() as conn:
         cursor = conn.cursor()
-        # 1. 必须先删除子表中的交易流水（防止外键约束报错/数据孤岛）
-        cursor.execute("DELETE FROM trades WHERE account_id=?", (acc_id,))
-        # 2. 删除主表中的账户
-        cursor.execute("DELETE FROM accounts WHERE id=?", (acc_id,))
+        account_ids = [meta["id"]]
+        if meta["account_kind"] == "managed":
+            account_ids.extend(
+                row[0] for row in cursor.execute(
+                    "SELECT id FROM accounts WHERE parent_account_id=?",
+                    (meta["id"],),
+                ).fetchall()
+            )
+        placeholders = ",".join("?" for _ in account_ids)
+        cursor.execute(f"DELETE FROM trades WHERE account_id IN ({placeholders})", account_ids)
+        cursor.execute(f"DELETE FROM accounts WHERE id IN ({placeholders})", account_ids)
         conn.commit()
     try:
         import portfolio_engine as pe

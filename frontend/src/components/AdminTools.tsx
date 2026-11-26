@@ -12,12 +12,16 @@ function SearchableSelect({
   onChange,
   placeholder,
   noMatchLabel,
+  addLabel,
+  disabled = false,
 }: {
   options: string[]
   value: string
   onChange: (v: string) => void
   placeholder?: string
+  addLabel?: string
   noMatchLabel: string
+  disabled?: boolean
 }) {
   const [query, setQuery] = useState(value)
   const [open, setOpen] = useState(false)
@@ -47,11 +51,12 @@ function SearchableSelect({
         className="input pr-9"
         value={query}
         placeholder={placeholder}
+        disabled={disabled}
         onChange={(e) => {
           setQuery(e.target.value)
           setOpen(true)
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={() => !disabled && setOpen(true)}
         onBlur={() => window.setTimeout(commit, 150)}
       />
       <button
@@ -59,8 +64,10 @@ function SearchableSelect({
         tabIndex={-1}
         aria-label={placeholder}
         className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-stone-400 hover:text-stone-600 cursor-pointer"
+        disabled={disabled}
         onMouseDown={(e) => {
           e.preventDefault()
+          if (disabled) return
           setOpen((v) => !v)
         }}
       >
@@ -68,8 +75,11 @@ function SearchableSelect({
       </button>
       {open && (
         <ul className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-brand-100 bg-white py-1 text-sm shadow-lg">
+          {addLabel && query.trim() && !options.includes(query.trim()) && (
+            <li><button type="button" className="w-full px-3 py-2 text-left text-brand-700" onMouseDown={e => e.preventDefault()} onClick={() => pick(query.trim())}>{addLabel}「{query.trim()}」</button></li>
+          )}
           {shown.length === 0 ? (
-            <li className="px-3 py-2 text-stone-400">{noMatchLabel}</li>
+            addLabel ? null : <li className="px-3 py-2 text-stone-400">{noMatchLabel}</li>
           ) : (
             shown.map((s) => (
               <li key={s}>
@@ -95,7 +105,7 @@ function SearchableSelect({
 }
 
 export function AccountSidebar({ account }: { account: string }) {
-  const { prefs } = useAuth()
+  const { prefs, user, isDemo } = useAuth()
   const lang = prefs.lang
   const qc = useQueryClient()
   const [startDate, setStartDate] = useState('')
@@ -104,7 +114,7 @@ export function AccountSidebar({ account }: { account: string }) {
   const [ingestFeedback, setIngestFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
 
   const { data: meta, isLoading } = useQuery({
-    queryKey: ['start-date', account],
+    queryKey: ['start-date', account, user, isDemo],
     queryFn: () => api.getStartDate(account),
     enabled: !!account,
   })
@@ -164,13 +174,16 @@ export function AccountSidebar({ account }: { account: string }) {
           max={meta.global_max_date}
           value={startDate}
           onChange={(e) => setStartDate(e.target.value)}
+          disabled={isDemo}
         />
         {startDate !== meta.start_date && (
-          <button type="button" className="btn-primary w-full mt-2 text-xs px-2 py-2 whitespace-normal leading-snug" onClick={() => saveStart.mutate()}>
-            {t('admin.save_start', lang)}
+          <button type="button" className="btn-primary w-full mt-2 text-xs px-2 py-2 whitespace-normal leading-snug" onClick={() => saveStart.mutate()} disabled={isDemo || saveStart.isPending || !startDate}>
+            {t(saveStart.isPending ? 'common.saving' : 'admin.save_start', lang)}
           </button>
         )}
       </div>
+      {saveStart.isError && <p role="alert" className="text-xs text-red-700">{t('common.error', lang)}</p>}
+      {saveStart.isSuccess && startDate === meta.start_date && <p role="status" className="text-xs text-green-700">{t('common.saved', lang)}</p>}
       <hr className="border-brand-100" />
       <div className="min-w-0">
         <label className="font-medium text-stone-700 block mb-1 text-xs leading-snug break-words">{t('admin.add_stock', lang)}</label>
@@ -182,21 +195,24 @@ export function AccountSidebar({ account }: { account: string }) {
             setStockName(e.target.value)
             setIngestFeedback(null)
           }}
+          disabled={isDemo}
         />
         <label className="flex items-start gap-2 text-xs text-stone-500 mb-2 cursor-pointer">
-          <input type="checkbox" className="mt-0.5 shrink-0" checked={force} onChange={(e) => setForce(e.target.checked)} />
+          <input type="checkbox" className="mt-0.5 shrink-0" checked={force} onChange={(e) => setForce(e.target.checked)} disabled={isDemo} />
           <span className="break-words leading-snug">{t('admin.stock_force', lang)}</span>
         </label>
+        {isDemo && <p className="mb-2 text-xs text-stone-400">{t('demo.disabled', lang)}</p>}
         <button
           type="button"
           className="btn-primary w-full text-xs px-2 py-2.5 whitespace-normal leading-snug disabled:opacity-50"
-          disabled={!stockName.trim() || ingest.isPending}
+          disabled={isDemo || !stockName.trim() || ingest.isPending}
           onClick={() => ingest.mutate()}
         >
           {ingest.isPending ? t('admin.stock_fetching', lang) : t('admin.stock_fetch', lang)}
         </button>
         {ingestFeedback && (
           <p
+            role={ingestFeedback.type === 'error' ? 'alert' : 'status'}
             className={`mt-2 text-xs rounded-lg px-2.5 py-2 leading-snug break-words ${
               ingestFeedback.type === 'success'
                 ? 'bg-green-50 text-green-800 border border-green-200'
@@ -204,7 +220,6 @@ export function AccountSidebar({ account }: { account: string }) {
                   ? 'bg-sky-50 text-sky-800 border border-sky-200'
                   : 'bg-red-50 text-red-800 border border-red-200'
             }`}
-            role="status"
           >
             {ingestFeedback.type === 'success' ? '✓ ' : ingestFeedback.type === 'error' ? '✕ ' : 'ℹ '}
             {ingestFeedback.text}
@@ -219,24 +234,31 @@ export function TradeEntryForm({
   account,
   admin,
   onSaved,
+  readOnly = false,
 }: {
   account: string
   admin: { global_max_date: string; account_start: string; stock_names: string[]; last_trade_type: string }
   onSaved: () => void
+  readOnly?: boolean
 }) {
-  const { prefs } = useAuth()
+  const { prefs, user, isDemo } = useAuth()
   const lang = prefs.lang
-  const [tDate, setTDate] = useState(admin.global_max_date)
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const [tDate, setTDate] = useState(today)
   const [tType, setTType] = useState(admin.last_trade_type || TRADE_ENTRY_TYPES[0])
   const [asset, setAsset] = useState(admin.stock_names[0] || '')
   const [qty, setQty] = useState(100)
   const [price, setPrice] = useState(10)
   const [total, setTotal] = useState(100000)
+  const [commission, setCommission] = useState(0)
+  const [stampTax, setStampTax] = useState(0)
+  const [transferFee, setTransferFee] = useState(0)
 
   const isStock = tType === '买入股票' || tType === '卖出股票'
 
   const { data: sug } = useQuery({
-    queryKey: ['price', account, asset, tDate],
+    queryKey: ['price', account, asset, tDate, user, isDemo],
     queryFn: () => api.suggestedPrice(account, asset, tDate),
     enabled: isStock && !!asset,
   })
@@ -246,8 +268,18 @@ export function TradeEntryForm({
   }, [sug?.price])
 
   useEffect(() => {
-    if (isStock) setTotal(Math.round(qty * price * 100) / 100)
-  }, [qty, price, isStock])
+    if (!isStock) return
+    const gross = round2(qty * price)
+    const nextCommission = round2(Math.max(5, gross * 0.0003))
+    const nextStampTax = tType === '卖出股票' ? round2(gross * 0.0005) : 0
+    const nextTransferFee = round2(gross * 0.00001)
+    setCommission(nextCommission)
+    setStampTax(nextStampTax)
+    setTransferFee(nextTransferFee)
+    setTotal(round2(tType === '买入股票'
+      ? gross + nextCommission + nextTransferFee
+      : gross - nextCommission - nextStampTax - nextTransferFee))
+  }, [qty, price, isStock, tType])
 
   const append = useMutation({
     mutationFn: () =>
@@ -258,6 +290,9 @@ export function TradeEntryForm({
         数量股: isStock ? qty : null,
         成交单价: isStock ? price : null,
         实际结算总金额: total,
+        手续费: isStock ? commission : 0,
+        印花税: isStock ? stampTax : 0,
+        过户费: isStock ? transferFee : 0,
       }),
     onSuccess: onSaved,
   })
@@ -265,14 +300,15 @@ export function TradeEntryForm({
   return (
     <div className="card p-4">
       <h3 className="font-semibold mb-3">{t('admin.trade_entry', lang)}</h3>
+      {readOnly && <p className="mb-3 text-xs text-stone-400">{t('demo.disabled', lang)}</p>}
       <div className="grid sm:grid-cols-2 gap-3">
         <div>
           <label className="text-xs text-stone-500">{t('admin.trade_date', lang)}</label>
-          <input type="date" className="input mt-1" min={admin.account_start} max={admin.global_max_date} value={tDate} onChange={(e) => setTDate(e.target.value)} />
+          <input type="date" className="input mt-1" min={admin.account_start} max={today} value={tDate} onChange={(e) => setTDate(e.target.value)} disabled={readOnly} />
         </div>
         <div>
           <label className="text-xs text-stone-500">{t('admin.trade_type', lang)}</label>
-          <select className="input mt-1" value={tType} onChange={(e) => setTType(e.target.value)}>
+          <select className="input mt-1" value={tType} onChange={(e) => setTType(e.target.value)} disabled={readOnly}>
             {TRADE_ENTRY_TYPES.map((x) => (
               <option key={x} value={x}>
                 {txLabel(x, lang)}
@@ -287,29 +323,41 @@ export function TradeEntryForm({
               <SearchableSelect
                 options={admin.stock_names}
                 value={asset}
-                onChange={setAsset}
+                addLabel={tType === '买入股票' ? (lang === 'zh' ? '首次买入' : 'First purchase: ') : undefined}
+                onChange={name => {
+                  if (!admin.stock_names.includes(name)) setPrice(0)
+                  setAsset(name)
+                }}
                 placeholder={t('admin.stock_search_ph', lang)}
                 noMatchLabel={t('admin.stock_no_match', lang)}
+                disabled={readOnly}
               />
             </div>
             <div>
               <label className="text-xs text-stone-500">{t('admin.trade_qty', lang)}</label>
-              <input type="number" className="input mt-1" min={1} step={100} value={qty} onChange={(e) => setQty(Number(e.target.value))} />
+              <input type="number" className="input mt-1" min={1} step={100} value={qty} onChange={(e) => setQty(Number(e.target.value))} disabled={readOnly} />
             </div>
             <div>
               <label className="text-xs text-stone-500">{t('admin.trade_price_note', lang)}</label>
-              <input type="number" className="input mt-1" min={0.01} step={0.01} value={price} onChange={(e) => setPrice(Number(e.target.value))} onBlur={(e) => e.target.value && setPrice(round2(Number(e.target.value)))} />
+              <input type="number" className="input mt-1" min={0.01} step={0.01} value={price} onChange={(e) => setPrice(Number(e.target.value))} onBlur={(e) => e.target.value && setPrice(round2(Number(e.target.value)))} disabled={readOnly} />
+            </div>
+            <div className="sm:col-span-2 grid grid-cols-3 gap-2">
+              <div><label className="text-xs text-stone-500">{t('admin.metric_commission', lang)}</label><input type="number" className="input mt-1" min={0} step={0.01} value={commission} onChange={(e) => setCommission(Number(e.target.value))} disabled={readOnly} /></div>
+              <div><label className="text-xs text-stone-500">{t('admin.metric_stamp_tax', lang)}</label><input type="number" className="input mt-1" min={0} step={0.01} value={stampTax} onChange={(e) => setStampTax(Number(e.target.value))} disabled={readOnly} /></div>
+              <div><label className="text-xs text-stone-500">{t('admin.metric_transfer_fee', lang)}</label><input type="number" className="input mt-1" min={0} step={0.01} value={transferFee} onChange={(e) => setTransferFee(Number(e.target.value))} disabled={readOnly} /></div>
             </div>
           </>
         )}
         <div className={isStock ? '' : 'sm:col-span-2'}>
           <label className="text-xs text-stone-500">{isStock ? t('admin.trade_settlement', lang) : t('admin.trade_transfer', lang)}</label>
-          <input type="number" className="input mt-1" min={0.01} step={0.01} value={total} onChange={(e) => setTotal(Number(e.target.value))} onBlur={(e) => e.target.value && setTotal(round2(Number(e.target.value)))} />
+          <input type="number" className="input mt-1" min={0.01} step={0.01} value={total} onChange={(e) => setTotal(Number(e.target.value))} onBlur={(e) => e.target.value && setTotal(round2(Number(e.target.value)))} disabled={readOnly} />
         </div>
       </div>
-      <button type="button" className="btn-primary w-full mt-4" disabled={append.isPending || total <= 0} onClick={() => append.mutate()}>
-        {t('admin.trade_submit', lang)}
+      <button type="button" className="btn-primary w-full mt-4" disabled={readOnly || append.isPending || total <= 0} onClick={() => append.mutate()}>
+        {t(append.isPending ? 'common.saving' : 'admin.trade_submit', lang)}
       </button>
+      {append.isError && <p role="alert" className="mt-2 text-xs text-red-700">{t('common.error', lang)}</p>}
+      {append.isSuccess && <p role="status" className="mt-2 text-xs text-green-700">{t('common.saved', lang)}</p>}
     </div>
   )
 }

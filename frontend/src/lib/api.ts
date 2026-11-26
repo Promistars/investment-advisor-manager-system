@@ -10,10 +10,11 @@ export interface AdminBundle {
   max_selectable_date?: string
   account_start?: string
   kpi: {
+    period_pnl?: number
     period_return: number
     benchmark_level: number
-    benchmark_return: number
-    alpha: number
+    benchmark_return: number | null
+    alpha: number | null
     total_asset: number
     max_drawdown: number
     sharpe_ratio: number
@@ -25,11 +26,16 @@ export interface AdminBundle {
   charts: Array<{
     日期: string
     账户累计收益率: number
-    大盘累计收益率: number
+    大盘累计收益率: number | null
     总持仓市值: number
     累计净本金: number
   }>
   commentary: { period: string; html: string }
+  account_meta?: {
+    account_kind: 'managed' | 'house'
+    is_house_account: boolean
+    parent_account_name?: string | null
+  }
   trades?: TradeRow[]
   admin: AdminMeta
 }
@@ -38,6 +44,9 @@ export interface AdminMeta {
   snap_date: string
   cash: number
   fees: number
+  commission: number
+  stamp_tax: number
+  transfer_fee: number
   engine_principal: number
   ledger_net: number
   ledger_in: number
@@ -48,10 +57,21 @@ export interface AdminMeta {
   global_max_date: string
   stock_names: string[]
   last_trade_type: string
-  holdings: Array<{ name: string; value: number; shares: number; pct: number }>
+  holding_history: Array<{ name: string; start: string; end: string; open: boolean; pnl: number; return_pct: number }>
+  holdings: Array<{
+    name: string
+    code?: string
+    value: number
+    shares: number
+    pct: number
+    current_price?: number
+    cost_price?: number
+    position_pnl?: number
+    position_pnl_pct?: number
+  }>
   timeline: {
     series: Array<{ 日期: string; 总持仓市值: number; 累计净本金: number }>
-    markers: Array<{ date: string; type: string; label: string; color: string; y: number; amount: number }>
+    markers: Array<{ date: string; type: string; label: string; asset?: string; color: string; y: number; amount: number }>
   }
   statement: Array<Record<string, unknown>>
   report_periods: Record<string, string>
@@ -73,6 +93,9 @@ export interface TradeRow {
   '数量(股)': number | null
   '成交单价(¥)': number | null
   '实际结算总金额(¥)': number | null
+  '手续费(¥)': number | null
+  '印花税(¥)': number | null
+  '过户费(¥)': number | null
 }
 
 export interface BillingState {
@@ -93,6 +116,9 @@ export interface BillingState {
 
 export interface AccountSummary {
   name: string
+  account_kind: 'managed' | 'house'
+  is_house_account: boolean
+  parent_account_name?: string | null
   last_accessed?: string | null
   principal: number
   pnl: number
@@ -140,14 +166,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json()
 }
 
+export type UserRole = 'admin' | 'client' | 'demo'
+type UserSession = { username: string; role: UserRole; is_demo: boolean }
+
 export const api = {
   health: () => request<{ status: string; version: string }>('/health'),
-  login: (username: string, password: string) =>
-    request<{ username: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
-  register: (username: string, password: string) =>
-    request('/auth/register', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  login: (username: string, password: string, remember: boolean) =>
+    request<UserSession>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password, remember }) }),
+  demoLogin: () => request<UserSession>('/auth/demo', { method: 'POST' }),
+  clientReports: () => request<{ username: string; account_name: string }[]>('/client/reports'),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: () => request<{ username: string }>('/auth/me'),
+  me: () => request<UserSession>('/auth/me'),
   changePassword: (old_password: string, new_password: string) =>
     request('/auth/password', { method: 'PUT', body: JSON.stringify({ old_password, new_password }) }),
   accounts: () => request<AccountSummary[]>('/accounts'),
@@ -211,12 +240,31 @@ export const api = {
     if (custom?.end) q.set('custom_end', custom.end)
     return request<AdminBundle>(`/accounts/${encodeURIComponent(name)}/dashboard?${q}`)
   },
+  reportLinkStatus: (name: string) =>
+    request<{ active: boolean; token?: string }>(`/accounts/${encodeURIComponent(name)}/report-link`),
+  issueReportLink: (name: string) =>
+    request<{ token: string }>(`/accounts/${encodeURIComponent(name)}/report-link`, { method: 'POST' }),
+  restoreReportLink: (name: string, token: string) =>
+    request<{ active: boolean; token: string }>(`/accounts/${encodeURIComponent(name)}/report-link`, {
+      method: 'PUT', body: JSON.stringify({ token }),
+    }),
+  revokeReportLink: (name: string) =>
+    request<void>(`/accounts/${encodeURIComponent(name)}/report-link`, { method: 'DELETE' }),
+  sharedDashboard: (token: string, view: string, custom?: { start?: string; end?: string }) => {
+    const q = new URLSearchParams({ view })
+    if (custom?.start) q.set('custom_start', custom.start)
+    if (custom?.end) q.set('custom_end', custom.end)
+    return request<AdminBundle>(`/shared-report/dashboard?${q}`, {
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  },
   clientDashboard: (user: string, acc: string, view: string, custom?: { start?: string; end?: string }) => {
     const q = new URLSearchParams({ view })
     if (custom?.start) q.set('custom_start', custom.start)
     if (custom?.end) q.set('custom_end', custom.end)
     return request<AdminBundle>(
-      `/public/client/${encodeURIComponent(user)}/${encodeURIComponent(acc)}/dashboard?${q}`,
+      `/client/${encodeURIComponent(user)}/${encodeURIComponent(acc)}/dashboard?${q}`,
     )
   },
   prefs: () => request<UserPrefs>('/prefs'),
