@@ -418,11 +418,10 @@ export function AnalyticsPage() {
           <div className="account-section-heading">
             <h3 id="portfolio-ledger-heading" className="text-stone-800">{t('nav.ledger', lang)}</h3>
           </div>
-          <div className="account-ledgers">
-            <AdminTimelineChart key={account} timeline={admin.timeline} />
+          <div className="account-ledgers" key={account}>
+            <AdminTimelineChart timeline={admin.timeline} />
             <TradeEntryForm account={account} admin={admin} onSaved={() => refetch()} readOnly={isDemo} />
             <LedgerEditor
-              key={account}
               trades={trades}
               stockNames={admin.stock_names}
               billingExempt={data.account_meta?.is_house_account}

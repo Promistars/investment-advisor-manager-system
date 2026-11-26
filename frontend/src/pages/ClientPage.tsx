@@ -1,4 +1,4 @@
-import { Printer, LogOut } from 'lucide-react'
+import { CalendarDays, Printer, LogOut } from 'lucide-react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
@@ -171,7 +171,7 @@ export function ClientPage({ reportKey, accountLabel = '', loadDashboard, onLogo
       >
         <KpiGrid kpi={data.kpi} benchmark={data.benchmark} prefs={prefs} reportPeriod={periodDays > 0 && (
           <div className="report-span">
-            <span>{lang === 'zh' ? '报告跨度' : 'Report span'}</span>
+            <span className="report-span-label"><CalendarDays size={15} aria-hidden="true" />{lang === 'zh' ? '报告跨度' : 'Report span'}</span>
             <strong>{periodDays.toLocaleString(lang)} {lang === 'zh' ? '天' : periodDays === 1 ? 'day' : 'days'}</strong>
             <div><time dateTime={data.period_start}>{fmtDate(data.period_start, prefs)}</time>
               {' – '}<time dateTime={data.period_end}>{fmtDate(data.period_end, prefs)}</time></div>
